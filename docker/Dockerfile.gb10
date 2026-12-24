@@ -1,0 +1,66 @@
+# UnieInfer image for an NVIDIA GB10 (DGX Spark: sm_121, aarch64, 128 GB of
+# unified memory). Build it on the GB10 itself, from the repository root:
+#
+#   docker build -f docker/Dockerfile.gb10 -t unieinfer:gb10 .
+#
+# docker/Dockerfile.nvidia adapted for a GB10:
+#
+# * the same CUDA 13.0 runner image as docker/Dockerfile.nvidia, pinned by
+#   digest, so the image starts on a GB10 driver that supports CUDA 13.0;
+# * without the runner's flashinfer-jit-cache, which does not match the
+#   flashinfer-python pin in tokenspeed-kernel/python/requirements/cuda.txt;
+#   FlashInfer then JIT-compiles its kernels for sm_121a;
+# * native kernels for sm_121a only: the default list has no SASS a GB10 can
+#   run, and an `a` target is not forward compatible across minor versions;
+# * Triton's ptxas from the CUDA toolkit, which can target sm_121a;
+# * a C and C++ toolchain for the native builds.
+# * Python packages pinned by docker/gb10-constraints.txt.
+#
+# sm_121 is outside the NVIDIA architectures TokenSpeed supports; GB10 support
+# in UnieInfer is experimental.
+ARG BASE_IMAGE=lightseekorg/tokenspeed-runner:cu130-torch-2.14.0-flashinfer-0.6.18@sha256:f8169f28800619c6e798440128ba00a944512d4256bc14f7174dcbae0aca2c44
+FROM ${BASE_IMAGE}
+
+USER root
+
+ARG MAX_JOBS=16
+ARG CUDA_ARCH_LIST="12.1a"
+
+ENV PIP_BREAK_SYSTEM_PACKAGES=1 \
+    FLASHINFER_CUDA_ARCH_LIST="${CUDA_ARCH_LIST}" \
+    TORCH_CUDA_ARCH_LIST="${CUDA_ARCH_LIST}" \
+    TRITON_PTXAS_PATH=/usr/local/cuda/bin/ptxas
+
+WORKDIR /workspace
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        libssl-dev \
+        libopenmpi-dev \
+        libnuma1 \
+        pkg-config && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m pip uninstall -y flashinfer-jit-cache
+
+# Triton compiles most kernels at runtime with this ptxas: fail the build
+# now, not the first forward, if it cannot target sm_121a.
+RUN uname -m && \
+    ${TRITON_PTXAS_PATH} --version | tail -1 && \
+    ${TRITON_PTXAS_PATH} --help | grep sm_121a > /dev/null
+
+COPY . /workspace
+
+# The engine builds the scheduler of this checkout (its ts-scheduler crate
+# links tokenspeed-scheduler/), so the image carries this checkout's changes.
+# docker/gb10-constraints.txt holds every Python package at the version the
+# results in README.md were measured with.
+RUN export PIP_CONSTRAINT=/workspace/docker/gb10-constraints.txt && \
+    python3 -m pip install cmake ninja && \
+    MAX_JOBS=${MAX_JOBS} \
+    TOKENSPEED_KERNEL_BACKEND=cuda \
+    python3 -m pip install tokenspeed-kernel/python/ --no-build-isolation && \
+    WORKSPACE=/workspace bash test/ci_system/install_tokenspeed_engine.sh && \
+    python3 -m pip install ./python --no-build-isolation
+
+CMD ["/bin/bash"]
