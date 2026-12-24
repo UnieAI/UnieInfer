@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use UnieInfer, please cite it and TokenSpeed, which it is based on."
+type: software
+title: "UnieInfer: LLM Inference with KV Cache Offload for Multi-Agent Workloads"
+authors:
+  - name: UnieAI
+version: 0.1.0
+date-released: "2026-12-24"
+license: MIT
+repository-code: "https://github.com/UnieAI/UnieInfer"
+abstract: >-
+  UnieInfer is a fork of TokenSpeed that adds NVIDIA GB10 support and
+  KV cache offload for multi-agent serving.
+keywords:
+  - llm-inference
+  - kv-cache
+  - multi-agent
+  - nvidia-gb10
+references:
+  - type: software
+    title: "TokenSpeed: A Speed-of-Light LLM Inference Engine"
+    authors:
+      - name: TokenSpeed Team
+    year: 2026
+    repository-code: "https://github.com/lightseekorg/tokenspeed"
+    license: MIT
