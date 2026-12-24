@@ -532,6 +532,77 @@ TEST(DiskTierTest, AStateCheckpointIsCleanedWithItsHistoryAndPrefetchedWithIt) {
     EXPECT_TRUE(CacheCoordinatorTestAccess::BoundaryTreeMismatches(cache.coordinator).empty());
 }
 
+// A session demoted without ending keeps its cache: once evicted to the Host,
+// its checkpoint is cleaned to the Disk with its history at epoch 0, where an
+// ended session's is cleaned never.
+TEST(DiskTierTest, CleaningWritesAnIdleSessionsCheckpointButNotAnEndedOnes) {
+    for (const bool ended : {false, true}) {
+        SCOPED_TRACE(testing::Message() << "ended=" << ended);
+        DiskTierCache cache(FullAndState(), /*disk_parents=*/16);
+        const Prompt prompt(3, 1);
+        {
+            // A request of session "s" publishes the three pages and the
+            // checkpoint at the prompt end.
+            std::vector<BlockTable> tables(cache.coordinator.NumGroups());
+            const std::array demands{
+                GroupDemand{.table = &tables[0],
+                            .extent = DenseGrowth{static_cast<std::int32_t>(prompt.tokens.size())}},
+                GroupDemand{.table = &tables[1], .extent = StateStep{StateStep::Kind::kRotate}},
+            };
+            const std::optional<AdmissionResult> admitted = cache.coordinator.Admit(
+                cache.coordinator.Prober().ProbePrefix({}), demands, RequestProgress{}, /*copy_in_blocks=*/{},
+                /*copy_in_point=*/std::nullopt, /*request_access_epoch=*/std::nullopt, "s", /*cache_group_id=*/{});
+            ASSERT_TRUE(admitted);
+            cache.coordinator.CacheCompletedBlocks(
+                tables,
+                RequestProgress{.completed_pages = CompletedPages{.tokens = prompt.tokens,
+                                                                  .prefix_hashes = prompt.hashes,
+                                                                  .publish_state = true,
+                                                                  .boundary_kind = CacheBoundaryKind::kEndpoint,
+                                                                  .stream_completed_to_host = false},
+                                .num_computed_tokens = static_cast<std::int32_t>(prompt.tokens.size())},
+                admitted->access_epoch);
+            cache.coordinator.Free(tables);
+        }
+        ASSERT_EQ(cache.coordinator.DemoteSession("s", ended), 4u) << "three pages and the checkpoint";
+        // The Host copies an eviction write-back makes, with the Device
+        // entries' metadata; then the Device lets go of them.
+        const std::vector<CacheKey> keys = cache.DeviceKeys(prompt);
+        ASSERT_EQ(keys.size(), 4u);
+        for (const CacheKey& key : keys) {
+            CacheBlockRef block = cache.coordinator.Host().AcquireHostBlock(key.group_id, 0);
+            ASSERT_TRUE(block);
+            cache.coordinator.Host().CacheHostBlock(
+                block, key,
+                cache.coordinator.Store().Groups()[key.group_id].Index().Inspect(cache.device, key)->metadata);
+        }
+        ASSERT_TRUE(cache.coordinator.ClearDeviceCache());
+        for (const CacheKey& key : keys) {
+            const PrefixCacheIndex::CachedBlockMetadata metadata =
+                cache.coordinator.Store().Groups()[key.group_id].Index().Inspect(cache.host, key)->metadata;
+            EXPECT_EQ(metadata.eviction.last_access_epoch, CacheStore::kDemotedAccessEpoch);
+            EXPECT_EQ(metadata.IsIdleSessionEntry(), !ended);
+        }
+
+        const CacheKey checkpoint = keys.back();
+        ASSERT_EQ(checkpoint.group_id, 1u);
+        cache.disks.QueueCleaning(std::span{&checkpoint, 1});
+        cache.disks.StartCleaning();
+        const std::vector<DiskOperation> commands = cache.disks.TakeCommands();
+        if (ended) {
+            EXPECT_TRUE(commands.empty()) << "an ended session's cache is dropped, not cleaned";
+            continue;
+        }
+        ASSERT_EQ(commands.size(), 1u);
+        EXPECT_EQ(commands[0].kind, DiskOpKind::kWrite);
+        EXPECT_EQ(commands[0].group_ids.size(), 4u) << "the checkpoint and its three pages";
+        cache.disks.Complete(cache::DiskDone{.op_id = commands[0].op_id, .success = true});
+        EXPECT_TRUE(std::ranges::all_of(
+            keys, [&](const CacheKey& key) { return cache.coordinator.Disk().ContainsDiskCachedBlock(key); }));
+        EXPECT_TRUE(CacheCoordinatorTestAccess::BoundaryTreeMismatches(cache.coordinator).empty());
+    }
+}
+
 // A Host placement drops clean entries -- the Disk holds them too -- before
 // dirty ones, whatever their age (docs/rfcs/0006-disk-tier.md, Invariant 3).
 TEST(DiskTierTest, AWriteBackPlacementDropsANewerCleanPageBeforeAnOlderDirtyOne) {
@@ -778,14 +849,20 @@ protected:
         AckWriteBacks(pressure);
     }
 
+    // seed's two pages' keys, the first page's first.
+    std::vector<CacheKey> SeedKeys() {
+        CacheCoordinator& coordinator = SchedulerTestAccess::Coordinator(*scheduler_);
+        const std::vector<std::int32_t> tokens = MakeTokens(8);
+        std::vector<std::span<const std::int32_t>> pages{std::span{tokens}.first(4), std::span{tokens}.last(4)};
+        return coordinator.Store().KeysForGroup(ComputePrefixHashes(pages, ""), 0);
+    }
+
     // The Host drops seed's page, as a placement under pressure would drop a
     // clean entry.
     void DropSeedFromHost() {
         CacheCoordinator& coordinator = SchedulerTestAccess::Coordinator(*scheduler_);
-        const std::vector<std::int32_t> tokens = MakeTokens(8);
-        std::vector<std::span<const std::int32_t>> pages{std::span{tokens}.first(4), std::span{tokens}.last(4)};
         std::int32_t dropped = 0;
-        for (const CacheKey& key : coordinator.Store().KeysForGroup(ComputePrefixHashes(pages, ""), 0)) {
+        for (const CacheKey& key : SeedKeys()) {
             const auto location = coordinator.Store().LocationOf(*coordinator.Store().HostPool(), 0, key);
             if (location) {
                 ASSERT_TRUE(coordinator.Disk().ContainsDiskCachedBlock(key)) << "only a clean entry is dropped";
@@ -861,6 +938,74 @@ TEST_F(DiskTierSchedulerTest, APrefetchPastItsDeadlineAdmitsFromTheLocalHit) {
     EXPECT_TRUE(scheduler_->StoragePending()) << "the read keeps its blocks until it retires";
     AckDisk(reads[0], /*success=*/true);
     EXPECT_FALSE(scheduler_->StoragePending());
+}
+
+TEST_F(DiskTierSchedulerTest, AnEvictionLeavesAPageTheDiskHoldsOnTheDiskInsteadOfCopyingItToHost) {
+    Tick(1);
+    SeedOnHost();
+    const std::vector<DiskOperation> writes = DiskOps(PlanOnce());
+    ASSERT_EQ(writes.size(), 1u);
+    AckDisk(writes[0], /*success=*/true);
+
+    // A Host hit brings seed's second page back to the Device; then the Host
+    // drops its clean copy, leaving the page on the Device and the Disk.
+    Submit(RequestSpec{.request_id = "hit", .tokens = MakeTokens(9), .max_new_tokens = 1});
+    const ExecutionPlan hit = PlanOnce();
+    ASSERT_NE(FindForwardBatch(hit), nullptr);
+    for (const CacheOperation& op : ExtractCacheOpsOfKind<LoadBackBatch>(hit)) {
+        for (const std::uint32_t id : std::get<LoadBackBatch>(op).op_ids) {
+            SendLoadBackDone(id);
+        }
+    }
+    SendForwardDone("hit", {900});
+    SendFinish("hit");
+    AckWriteBacks(hit);
+    DropSeedFromHost();
+
+    CacheCoordinator& coordinator = SchedulerTestAccess::Coordinator(*scheduler_);
+    const CacheKey second_page = SeedKeys()[1];
+    ASSERT_TRUE(coordinator.Store().LocationOf(coordinator.Store().DevicePool(), 0, second_page).has_value());
+    const std::uint64_t recopied_before = scheduler_->GetHostCacheStats().eviction_stores.recopied;
+
+    // Two more 23-token prompts: the first evicts what is left of pressure's
+    // pages, the second, finding seed's pages the oldest, evicts them too --
+    // the second page, which the Disk holds, first.
+    for (const auto& [id, admission_id, start] :
+         {std::tuple{"pressure2", std::uint64_t{33}, 201}, std::tuple{"pressure3", std::uint64_t{44}, 301}}) {
+        Submit(RequestSpec{
+            .request_id = id, .admission_id = admission_id, .tokens = MakeTokens(23, start), .max_new_tokens = 1});
+        const ExecutionPlan pressure = PlanOnce();
+        ASSERT_NE(FindForwardBatch(pressure), nullptr) << id;
+        SendForwardDone(id, {900});
+        SendFinish(id);
+        AckWriteBacks(pressure);
+        for (const DiskOperation& op : DiskOps(pressure)) {
+            ASSERT_EQ(op.kind, DiskOpKind::kWrite) << "only cleaning is queued";
+            AckDisk(op, /*success=*/true);
+        }
+    }
+    ASSERT_FALSE(coordinator.Store().LocationOf(coordinator.Store().DevicePool(), 0, second_page).has_value());
+    const HostCacheStats stats = scheduler_->GetHostCacheStats();
+    EXPECT_EQ(stats.disk_entries_not_written_back, 1u);
+    EXPECT_EQ(stats.eviction_stores.recopied, recopied_before) << "no copy of a page the Disk holds";
+    EXPECT_FALSE(coordinator.Host().ContainsHostCachedBlock(second_page));
+    EXPECT_TRUE(coordinator.Disk().ContainsDiskCachedBlock(second_page));
+
+    // The page still resumes the prompt, read back from the Disk.
+    for (const DiskOperation& op : DiskOps(PlanOnce())) {
+        ASSERT_EQ(op.kind, DiskOpKind::kWrite) << "only cleaning is queued before the next prompt";
+        AckDisk(op, /*success=*/true);
+    }
+    Submit(RequestSpec{.request_id = "again", .tokens = MakeTokens(9), .max_new_tokens = 1});
+    const std::vector<DiskOperation> reads = DiskOps(PlanOnce());
+    ASSERT_EQ(reads.size(), 1u);
+    EXPECT_EQ(reads[0].kind, DiskOpKind::kRead);
+    AckDisk(reads[0], /*success=*/true);
+    const ExecutionPlan admitted = PlanOnce();
+    const ForwardBatch* batch = FindForwardBatch(admitted);
+    ASSERT_NE(batch, nullptr);
+    ASSERT_EQ(batch->request_ids, std::vector<std::string>{"again"});
+    EXPECT_EQ(batch->extend_prefix_lens, std::vector<std::int32_t>{8});
 }
 
 TEST_F(DiskTierSchedulerTest, DiskPrefetchAcquiresNoSlotUntilItsHostLoadHasAnAdmission) {

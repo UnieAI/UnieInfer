@@ -287,7 +287,8 @@ public:
     // `reason` (the DeviceEvictionStats field of what started the eviction;
     // eviction order and cascades never depend on it); the entry's hold on its
     // tree node goes with it. It returns the entry that left the index,
-    // nullopt when it is pinned or gone. A superseded input (MarkSupersededStateInput) an
+    // nullopt when it is pinned or gone. A superseded input (MarkSupersededStateInput)
+    // or an ended session's entry (CacheStore::IsSupersededEntry) an
     // admission, rotation, restore or compaction evicts counts as
     // request_reclaim and is never recorded; a demoted entry
     // (SetCheckpointDemotion) is never recorded either, whatever evicts it,
@@ -299,8 +300,9 @@ public:
     // PendingHostStore holds the tree node, tail hint included, until the
     // segment settles. It is judged and recorded before the entry leaves, so
     // the node never looks empty in between. One no probe could resume from
-    // on the Host is dropped instead (DeadEntriesNotWrittenBack). nullptr
-    // drops it.
+    // on the Host is dropped instead (DeadEntriesNotWrittenBack), and so is
+    // one the Disk holds and the Host does not, which a probe resumes from on
+    // the Disk (DiskEntriesNotWrittenBack). nullptr drops it.
     std::optional<EvictedEntry> EvictCachedBlockAlone(std::uint32_t group_id, CacheBlockLocation location,
                                                       DeviceEvictionCounts DeviceEvictionStats::*reason,
                                                       EvictedSegment* write_back_segment);
@@ -370,6 +372,7 @@ public:
     const HostEvictionStats& HostEvictions() const { return host_evictions_; }
     const DiskEvictionStats& DiskEvictions() const { return disk_evictions_; }
     std::uint64_t DeadEntriesNotWrittenBack() const { return dead_entries_not_written_back_; }
+    std::uint64_t DiskEntriesNotWrittenBack() const { return disk_entries_not_written_back_; }
     std::uint64_t DemotedEntriesNotWrittenBack() const { return demoted_entries_not_written_back_; }
 
 private:
@@ -399,6 +402,7 @@ private:
     std::unordered_map<CacheKey, std::size_t, CacheKeyHash> pending_eviction_extra_refs_;
     bool demotes_checkpoints_{false};
     std::uint64_t dead_entries_not_written_back_{0};
+    std::uint64_t disk_entries_not_written_back_{0};
     std::uint64_t demoted_entries_not_written_back_{0};
     DeviceEvictionStats device_evictions_;
     HostEvictionStats host_evictions_;
