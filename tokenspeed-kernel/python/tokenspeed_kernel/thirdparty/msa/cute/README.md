@@ -646,7 +646,7 @@ for _ in range(num_decode_steps):
 
 CUTE DSL kernels JIT-compile on first call; subsequent calls hit the
 compile cache.  To distinguish a slow first compile (a few seconds)
-from a kernel hang (>30s, treated as deadlock per `CLAUDE.md`):
+from a kernel hang (>30s, treated as a deadlock):
 
 ```bash
 MINIMAX_LOG_COMPILE=1 python your_script.py

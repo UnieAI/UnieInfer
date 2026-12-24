@@ -3,15 +3,6 @@
 > If an `AGENTS.local.md` file exists alongside this file, read and respect it;
 > it contains developer-specific overrides that supplement this shared guidance.
 
-## Collaboration principle
-
-The TokenSpeed core team designs and implements core features.
-This isn't a matter of distrust in external contributions — writing code has
-gotten cheaper, but reviewing it, validating it, and deploying it safely at
-production scale hasn't. If anything, that cost has gone up. As Steve Jobs
-put it, A players want to work with A players. The gap between the best
-people and average people is more than tenfold.
-
 ## Development environment
 
 * Before any work, check for a local Python venv and, if one exists, activate
@@ -171,8 +162,8 @@ change.
 * When opening a pull request, if you have write access to this repository,
   push the head branch to this repository rather than to a fork. Only
   same-repository branches receive repository secrets such as `HF_TOKEN`
-  (higher Hugging Face rate limits), get the automated Claude code review, and
-  run CI jobs that skip fork pull requests.
+  (higher Hugging Face rate limits) and run CI jobs that skip fork pull
+  requests.
 
 ## Dependency boundaries
 
@@ -234,24 +225,6 @@ Inside the root `tokenspeed-scheduler/` directory:
   of a value that can be `INT32_MIN`. Reviews should check every new or
   changed computation on such counts; when a value can reach 2^31 in a
   supported configuration, add a test at that bound.
-
-## tokenspeed-scheduler releases
-
-Prefer separate PRs for scheduler code changes and version bumps. A scheduler
-code change does not require a version bump or an immediate release. Multiple
-code changes may accumulate until a release is needed.
-
-Follow this sequence:
-
-1. Make and merge code changes under `tokenspeed-scheduler/`.
-2. When ready to release, update `[project].version` in
-   `tokenspeed-scheduler/pyproject.toml` and merge the version bump into `main`.
-3. Trigger the
-   [release-tokenspeed-scheduler workflow](https://github.com/lightseekorg/tokenspeed/actions/workflows/release-tokenspeed-scheduler.yml)
-   from `main`. Wait for the GitHub release and PyPI publication to succeed.
-4. Once the new version is available on PyPI, update the main TokenSpeed
-   project's `tokenspeed-scheduler` dependency requirement in
-   `python/pyproject.toml` through a follow-up PR targeting `main`.
 
 ## tokenspeed-engine
 

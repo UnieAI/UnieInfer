@@ -1,15 +1,9 @@
-# TokenSpeed project ethos and external contributions
+# Contributing to UnieInfer
 
-TokenSpeed is intentionally built as a lean, engineering-focused infrastructure project.
-
-In spirit, TokenSpeed's development style is closer to projects such as OpenAI Triton:
-a lean and small core team, move fast, high technical ownership, and an extremely high quality bar.
-
-As a result, the project is intentionally selective about external contributions — not out of disregard for community involvement, but because maintaining long-term simplicity, performance, and reliability matters deeply for infrastructure software.
-
-TokenSpeed is built by contributors from different companies and open-source communities under the LightSeek Foundation ecosystem. The mission is simple:
-
-The future of AI should be transparent, collaborative, and inclusive. LightSeek exists to accelerate the development of open, efficient, and trustworthy AI systems—so that progress in AI benefits everyone, not just a few.
+UnieInfer is a fork of [TokenSpeed](https://github.com/lightseekorg/tokenspeed)
+and follows its development practices, described below. A change that fits
+TokenSpeed itself, such as a fix to code UnieInfer has not changed, is best
+proposed to TokenSpeed first; UnieInfer picks it up when it syncs.
 
 Use this guide to choose a contribution, prepare your environment, verify your
 change, and submit it for review.
@@ -18,7 +12,7 @@ change, and submit it for review.
 
 Complete the following preparations before you start:
 
-- Read and follow the [TokenSpeed Code of Conduct](CODE_OF_CONDUCT.md).
+- Read and follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 - Read the [repository contributor instructions](AGENTS.md) and the design
   documents for the areas you plan to change.
 - Use GitHub-verified email addresses for commits so every commit author and
@@ -44,7 +38,7 @@ The project especially welcomes these contributions:
 - Documentation, tooling, and benchmarking improvements.
 
 For larger features or architectural changes, consider starting with an RFC or a
-[design discussion in GitHub Issues](https://github.com/lightseekorg/tokenspeed/issues)
+[design discussion in GitHub Issues](https://github.com/UnieAI/UnieInfer/issues)
 before implementation. You can refer to [existing design RFCs](docs/rfcs/) for
 format and scope.
 
@@ -121,8 +115,8 @@ For changes to the VitePress site under `docs/`, follow these steps:
    document.
 2. Push your branch. If you have write access to this repository, push the branch
    to this repository rather than to a fork. Only same-repository branches
-   receive repository secrets such as `HF_TOKEN`, get the automated Claude code
-   review, and run CI jobs that skip fork PRs.
+   receive repository secrets such as `HF_TOKEN` and run CI jobs that skip fork
+   PRs.
 3. Open a PR and complete the **Summary** and **Test Plan** sections in the
    [pull request template](.github/pull_request_template.md). Explain what
    changed and why. List the checks performed or planned, or explain why testing

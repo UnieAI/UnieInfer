@@ -196,7 +196,6 @@ vcpkg_installed/
 
 # Test output & cache
 Testing/
-.claude/*
 .serena/*
 
 AGENTS.local.md

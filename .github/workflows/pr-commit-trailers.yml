@@ -25,31 +25,29 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check commit co-authors
+      # Developer Certificate of Origin: every commit needs a Signed-off-by
+      # from its author or from its committer, who certifies it on submission.
+      - name: Check DCO sign-off
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          commits="$RUNNER_TEMP/pr-commits.txt"
-          message="$RUNNER_TEMP/pr-commit-message.txt"
-          forbidden='^[[:space:]]*Co-authored-by:.*(Codex|Claude[[:space:]]+Code|noreply@anthropic\.com|\bCursor\b|\bCopilot\b)'
-          git rev-list "refs/remotes/origin/$BASE_REF..$HEAD_SHA" > "$commits"
-
           failed=false
-          while IFS= read -r commit; do
-            git log -1 --format=%B "$commit" > "$message"
-            if grep -qiE "$forbidden" "$message"; then
-              echo "::error::Commit $commit has a Co-authored-by trailer blocked by the attribution policy."
+          for commit in $(git rev-list "refs/remotes/origin/$BASE_REF..$HEAD_SHA"); do
+            author=$(git log -1 --format='%an <%ae>' "$commit")
+            committer=$(git log -1 --format='%cn <%ce>' "$commit")
+            signoffs=$(git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$commit")
+            if ! grep -qixF -e "$author" -e "$committer" <<< "$signoffs"; then
+              echo "::error::Commit $commit has no Signed-off-by from its author ($author) or committer ($committer)."
               failed=true
             fi
-          done < "$commits"
-
+          done
           if [[ "$failed" == true ]]; then
-            echo "::error::Amend the listed commits to remove these Co-authored-by trailers, then push the updated branch."
+            echo "::error::Sign off the listed commits (git commit --amend -s, or git rebase --signoff), then push the updated branch."
             exit 1
           fi
-          echo "Commit trailers comply with the attribution policy."
+          echo "Every commit is signed off."
 
       - name: Test commit attribution check
         run: node --test .github/scripts/check-commit-attribution.test.js

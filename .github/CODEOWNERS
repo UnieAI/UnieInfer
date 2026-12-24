@@ -1,7 +1,1 @@
-/python/tokenspeed/runtime @lightseekorg/code-owner
-/tokenspeed-kernel @lightseekorg/code-owner @lightseekorg/kernel-team
-/tokenspeed-kernel-amd @lightseekorg/code-owner @lightseekorg/kernel-team
-/tokenspeed-kernel-npu @lightseekorg/code-owner @lightseekorg/kernel-team
-/tokenspeed-mla @lightseekorg/code-owner
-/tokenspeed-scheduler @lightseekorg/code-owner
-/tokenspeed-engine @lightseekorg/code-owner
+* @Mark-Chu-19

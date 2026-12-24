@@ -131,7 +131,7 @@ class _CompileCallableProxy:
       tagged with the kernel's class name when available.  Enable with
       ``logging.getLogger("minimax").setLevel(logging.DEBUG)`` or env
       ``MINIMAX_LOG_COMPILE=1``; this is how we distinguish a slow JIT
-      (~2-10s) from a kernel hang (>30s = deadlock, see CLAUDE.md).
+      (~2-10s) from a kernel hang (>30s = deadlock).
 
     CuTe also supports option-bound calls through ``cute.compile[options]``.
     Returning another proxy from ``__getitem__`` keeps that API available to
