@@ -159,6 +159,16 @@ def _weight_rows_per_program(programs: int, device: torch.device) -> int:
     return _NARROW_BLOCK_W if programs * narrow <= sms else _BLOCK_W
 
 
+def _pipeline_stages(block_w: int) -> int:
+    """Up to four stages: each one past the first buffers a weight and an
+    input block in shared memory, which holds three of them on SM100 and two
+    on SM121 (99 KiB). The count never changes the result."""
+    buffered = (block_w + _BLOCK_T) * _BLOCK_K * 2
+    # The kernel keeps a few scalars next to the blocks.
+    limit = current_platform().max_shared_memory_per_sm - 1024
+    return min(4, 1 + limit // buffered)
+
+
 def skinny_mm_supported(x: torch.Tensor, weight: torch.Tensor) -> bool:
     """Whether ``skinny_mm`` serves these operands."""
     return (
@@ -243,7 +253,7 @@ def skinny_mm(
         HAS_BIAS=bias is not None,
         ENABLE_PDL=enable_pdl,
         num_warps=4 if block_w == _BLOCK_W else 2,
-        num_stages=4,
+        num_stages=_pipeline_stages(block_w),
         **({"launch_pdl": True} if enable_pdl else {}),
     )
     return out
