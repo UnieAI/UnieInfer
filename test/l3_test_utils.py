@@ -56,13 +56,14 @@ def start_l3_executor(
     tp_rank: int,
     deployment_id: str,
     mooncake,
+    file=None,
 ):
     """The engine host's L3 executor over ``host_buffer``, a CPU uint8
     tensor of whole LCM blocks the caller keeps until the executor closes.
 
     ``groups`` are ``(packing, block_bytes, shard_count)`` per cache group;
-    ``mooncake`` is a ``MooncakeStoreSettings``, or None for the process's
-    in-memory store. Objects are named under ``deployment_id`` at weight
+    ``mooncake`` is a ``MooncakeStoreSettings`` and ``file`` a
+    ``FileStoreSettings``; with neither, the process's in-memory store. Objects are named under ``deployment_id`` at weight
     version ``v1``.
     """
     from tokenspeed_engine import L3Executor
@@ -85,8 +86,13 @@ def start_l3_executor(
             num_lcm_blocks=num_lcm_blocks,
             owner_rank=owner_rank,
             tp_rank=tp_rank,
-            backend="memory" if mooncake is None else "mooncake",
+            backend=(
+                "mooncake"
+                if mooncake is not None
+                else "file" if file is not None else "memory"
+            ),
             mooncake=mooncake,
+            file=file,
         )
     )
 

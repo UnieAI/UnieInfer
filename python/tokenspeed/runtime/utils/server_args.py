@@ -4793,10 +4793,11 @@ class ServerArgs:
         parser.add_argument(
             "--kvstore-storage-backend",
             type=str,
-            choices=["mooncake", "memory"],
+            choices=["mooncake", "file", "memory"],
             default=ServerArgs.kvstore_storage_backend,
             help="L3 store under compact Host (flat) KV. "
             "'mooncake' is Mooncake Store (SGLang/vLLM HiCache equivalent). "
+            "'file' is a local directory that keeps the cache across restarts. "
             "'memory' is an in-process dict for tests. Requires Host L2 "
             "(do not pass --disable-kvstore).",
         )
@@ -4806,7 +4807,8 @@ class ServerArgs:
             default=ServerArgs.kvstore_storage_backend_extra_config,
             help="JSON object of extra L3 backend settings. For mooncake: "
             "master_server_address, local_hostname, metadata_server, "
-            "global_segment_size, protocol, device_name, tenant_id.",
+            "global_segment_size, protocol, device_name, tenant_id. For file, "
+            "all required: path, capacity_gb, min_free_gb, write_mbps.",
         )
         parser.add_argument(
             "--peer-prefix-port",

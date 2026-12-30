@@ -347,6 +347,63 @@ class MooncakeStoreSettings:
 
 
 @dataclass(frozen=True)
+class FileStoreSettings:
+    """A local directory that keeps one rank's objects across restarts.
+
+    Attributes:
+        directory: This rank's own directory.
+        capacity_bytes: The most bytes its objects may take.
+        min_free_bytes: The bytes writes leave free on the filesystem.
+        write_bytes_per_second: The rank's write budget.
+    """
+
+    directory: str
+    capacity_bytes: int
+    min_free_bytes: int
+    write_bytes_per_second: int
+
+    @classmethod
+    def resolve(
+        cls, extra_config: dict[str, Any], *, global_rank: int
+    ) -> FileStoreSettings:
+        """The settings of ``global_rank`` from the backend's extra config.
+
+        Every key is required: each one spends a drive the operator shares
+        with other programs, or bounds its wear.
+
+        Raises:
+            ValueError: A key is missing, unknown or out of range.
+        """
+        minimums = {"capacity_gb": 1, "min_free_gb": 0, "write_mbps": 1}
+        required = {"path", *minimums}
+        # "async" tunes the executor (StorageRuntimeConfig).
+        given = extra_config.keys() - {"async"}
+        if given != required:
+            raise ValueError(
+                "--kvstore-storage-backend file takes exactly "
+                f"{sorted(required)} (and async) in "
+                "--kvstore-storage-backend-extra-config, got "
+                f"{sorted(given)}"
+            )
+        path = extra_config["path"]
+        if not isinstance(path, str) or not os.path.isabs(path):
+            raise ValueError(f"L3 file path must be an absolute path, got {path!r}")
+        for name, minimum in minimums.items():
+            value = extra_config[name]
+            if type(value) is not int or value < minimum:
+                raise ValueError(
+                    f"L3 file {name} must be an integer of at least {minimum}, "
+                    f"got {value!r}"
+                )
+        return cls(
+            directory=os.path.join(path, f"rank{global_rank}"),
+            capacity_bytes=extra_config["capacity_gb"] * 10**9,
+            min_free_bytes=extra_config["min_free_gb"] * 10**9,
+            write_bytes_per_second=extra_config["write_mbps"] * 10**6,
+        )
+
+
+@dataclass(frozen=True)
 class L3Settings:
     """What the engine host starts the rank's L3 executor from (``ts-l3``'s
     ``Settings``): the limits and workers, the namespace, the Host pool the
@@ -369,8 +426,9 @@ class L3Settings:
         num_lcm_blocks: LCM blocks in the pool, the null block excluded.
         owner_rank: This rank among a sharded group's owners (KV parallel).
         tp_rank: This rank's attention-TP rank.
-        backend: ``memory`` (in process, for tests) or ``mooncake``.
+        backend: ``memory`` (in process, for tests), ``mooncake`` or ``file``.
         mooncake: The Mooncake client, with that backend; else None.
+        file: The local directory, with that backend; else None.
     """
 
     runtime: StorageRuntimeConfig
@@ -386,3 +444,4 @@ class L3Settings:
     tp_rank: int
     backend: str
     mooncake: MooncakeStoreSettings | None
+    file: FileStoreSettings | None
