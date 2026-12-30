@@ -1,0 +1,59 @@
+# Muse Glimmer 1.5 30B with its draft on one GB10. install.sh starts this.
+name: unieinfer
+services:
+  glimmer:
+    image: ${UNIEINFER_IMAGE:?set in .env}
+    container_name: unieinfer-glimmer
+    restart: unless-stopped
+    ports: ["127.0.0.1:8101:8000"]
+    ipc: host
+    mem_limit: 60g
+    ulimits: {memlock: -1}
+    # The file L3 store and the Host tier use io_uring.
+    security_opt: ["seccomp=unconfined"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+    environment:
+      HF_HUB_OFFLINE: "1"
+    volumes:
+      - ./models/Muse-Glimmer-1.5-30B-NVFP4:/models/m:ro
+      - ./models/Muse-Glimmer-1.5-30B-NVFP4-assistant:/models/draft:ro
+      - kv:/ssd/kv
+    logging: {driver: json-file, options: {max-size: 20m, max-file: "3"}}
+    command:
+      - bash
+      - /guard.sh
+      - tokenspeed
+      - serve
+      - /models/m
+      - --host=0.0.0.0
+      - --port=8000
+      - --served-model-name=glimmer
+      - --language-model-only
+      - --attention-backend=mha
+      - --kv-cache-dtype=bfloat16
+      - --max-model-len=131072
+      - --max-num-seqs=8
+      - --max-total-tokens=400000
+      - --disable-prefill-graph
+      - --chunked-prefill-size=4096
+      - --prefill-decode-min-interval=3
+      - --prefill-scheduling-policy=short-prefill-first
+      - --speculative-algorithm=DFLASH
+      - --speculative-draft-model-path=/models/draft
+      - --kvstore-size=6
+      - --kvstore-storage-backend=file
+      - --kvstore-storage-backend-extra-config
+      - >-
+        {"path": "/ssd/kv", "capacity_gb": 200, "min_free_gb": 100,
+        "write_mbps": 1500, "async": {"max_prefetch_tokens": 131072,
+        "max_keys_per_operation": 2048, "max_host_blocks": 4096,
+        "max_operations": 128, "queue_high_operations": 96,
+        "queue_low_operations": 48, "queue_high_bytes": 4294967296,
+        "queue_low_bytes": 2147483648, "operation_high_age_ms": 10000,
+        "operation_low_age_ms": 5000, "wait_timeout_ms": 8000,
+        "ready_timeout_ms": 5000}}
+volumes:
+  kv:

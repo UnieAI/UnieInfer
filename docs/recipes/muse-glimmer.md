@@ -55,6 +55,9 @@ and `--kvstore-size` explicitly, and leave room for everything else the machine
 runs. With these values one GB10 decodes about 16 tokens/s for one request and
 15 tokens/s for each of four, and reads a prompt of 6,671 tokens in 2.5 s.
 
+[docker/gb10-glimmer](../../docker/gb10-glimmer/README.md) packages this command, the
+draft and the settings below as a one-command install for a GB10.
+
 ## Add the DFlash2 draft
 
 The draft `Muse-Glimmer-1.5-30B-NVFP4-assistant` proposes blocks of 16 tokens and
