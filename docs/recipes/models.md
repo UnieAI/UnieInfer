@@ -37,6 +37,10 @@ Beam heading). Keep them when you edit this list. -->
 
 [Serve Ergo with BF16 or MXFP4 routed experts and an optional DSpark drafter](ergo.md).
 
+### Muse Glimmer 1.5
+
+[Serve Muse Glimmer 1.5](muse-glimmer.md), a 30B dense model, on one GPU.
+
 ### Muse Spark Open
 
 [Serve Muse Spark Open on AMD or NVIDIA](muse-spark-open.md): Use MXFP4 on
