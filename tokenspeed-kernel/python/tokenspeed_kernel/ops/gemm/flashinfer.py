@@ -522,6 +522,49 @@ if cublas_fp8_gemm is not error_fn:
 
 mm_fp4 = error_fn
 
+# Rows of one NVFP4 product on SM121. The activations and outputs of a longer
+# one fall out of its caches: at M=8192 four products of a 30B model take 1.5 to
+# 4.5 times as long whole as in pieces (N x K from 6656 x 4096 to 39936 x 6656).
+# A multiple of 128, the row tile of the swizzled activation scales.
+SM121_NVFP4_PRODUCT_ROWS = 1024
+
+
+def mm_nvfp4_in_pieces(
+    product: Callable[..., torch.Tensor],
+    A: torch.Tensor,
+    n: int,
+    A_scales: torch.Tensor | None,
+    out_dtype: torch.dtype,
+    out: torch.Tensor | None,
+) -> torch.Tensor:
+    """Compute a long NVFP4 product in runs of ``SM121_NVFP4_PRODUCT_ROWS`` rows.
+
+    Args:
+        product: Computes one run from ``(A, A_scales, out)`` into ``out``.
+        A: Activation rows ``[M, ...]``.
+        n: Output width.
+        A_scales: The rows' 128x4-swizzled block scales, or None for dense rows.
+        out_dtype: Output dtype.
+        out: Optional output ``[M, N]``.
+
+    Returns:
+        The ``[M, N]`` output, which is ``out`` when supplied.
+    """
+    if out is None:
+        out = torch.empty((A.shape[0], n), dtype=out_dtype, device=A.device)
+    rows = A.split(SM121_NVFP4_PRODUCT_ROWS)
+    scales = (
+        [None] * len(rows)
+        if A_scales is None
+        else A_scales.split(SM121_NVFP4_PRODUCT_ROWS)
+    )
+    for row, scale, piece in zip(
+        rows, scales, out.split(SM121_NVFP4_PRODUCT_ROWS), strict=True
+    ):
+        product(row, scale, piece)
+    return out
+
+
 if platform.is_blackwell or platform.is_sm121:
     from flashinfer import mm_fp4
 
@@ -553,6 +596,7 @@ if mm_fp4 is not error_fn:
         out: torch.Tensor | None = None,
     ) -> torch.Tensor:
         # backend="cutlass" (not "auto") to skip flashinfer's cuDNN-graph plan compile.
+        direct_out = out is None or out.is_contiguous()
         output = mm_fp4(
             A,
             B,
@@ -560,17 +604,17 @@ if mm_fp4 is not error_fn:
             B_scales,
             alpha,
             out_dtype,
+            out=out if direct_out else None,
             backend="cutlass",
             enable_pdl=enable_pdl,
         )
-        if out is not None:
-            out.copy_(output)
-            return out
-        return output
+        if direct_out:
+            return output
+        return out.copy_(output)
 
     # On SM121 cuBLASLt matches this kernel at small M but takes 3.7x its time at
     # M=1024, N=19968, K=6656, so this entry outranks it there.
-    register_kernel(
+    @register_kernel(
         "gemm",
         "mm",
         name="flashinfer_mm_nvfp4_sm121",
@@ -583,7 +627,35 @@ if mm_fp4 is not error_fn:
         signatures=_NVFP4_FORMAT_SIGNATURES,
         traits={},
         priority=Priority.SPECIALIZED + 4,
-    )(flashinfer_mm_nvfp4)
+    )
+    def flashinfer_mm_nvfp4_sm121(
+        A: torch.Tensor,
+        B: torch.Tensor,
+        A_scales: torch.Tensor | None,
+        B_scales: torch.Tensor | None,
+        out_dtype: torch.dtype,
+        *,
+        alpha: torch.Tensor | None = None,
+        block_size: list[int] | None = None,
+        enable_pdl: bool = False,
+        out: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        def product(rows, scales, piece):
+            return flashinfer_mm_nvfp4(
+                rows,
+                B,
+                scales,
+                B_scales,
+                out_dtype,
+                alpha=alpha,
+                block_size=block_size,
+                enable_pdl=enable_pdl,
+                out=piece,
+            )
+
+        if A.shape[0] <= SM121_NVFP4_PRODUCT_ROWS:
+            return product(A, A_scales, out)
+        return mm_nvfp4_in_pieces(product, A, B.shape[-1], A_scales, out_dtype, out)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -873,22 +945,27 @@ if has_flashinfer_cute_dsl_nvfp4_a16():
         _check_nvfp4_a16_scales(B, B_scales)
         if block_size is not None and tuple(block_size) != (16,):
             raise ValueError(f"nvfp4_a16 requires block_size=[16], got {block_size}")
-        direct_out = out is None or out.is_contiguous()
-        output = _mm_bf16_fp4(
-            A,
-            B,
-            B_scales,
-            alpha,
-            backend=_CUTE_DSL_BACKEND,
-            out_dtype=out_dtype,
-            out=out if direct_out else None,
-            block_size=16,
-            enable_pdl=enable_pdl,
-        )
-        if out is not None and not direct_out:
-            out.copy_(output)
-            return out
-        return output
+
+        def product(rows, scales, piece):
+            del scales
+            direct_out = piece is None or piece.is_contiguous()
+            output = _mm_bf16_fp4(
+                rows,
+                B,
+                B_scales,
+                alpha,
+                backend=_CUTE_DSL_BACKEND,
+                out_dtype=out_dtype,
+                out=piece if direct_out else None,
+                block_size=16,
+                enable_pdl=enable_pdl,
+            )
+            return output if direct_out else piece.copy_(output)
+
+        if not platform.is_sm121 or A.shape[0] <= SM121_NVFP4_PRODUCT_ROWS:
+            return product(A, None, out)
+        # Prepared scales are [K / 16, N] on SM121.
+        return mm_nvfp4_in_pieces(product, A, B_scales.shape[-1], None, out_dtype, out)
 
 
 # ===-----------------------------------------------------------------------===#

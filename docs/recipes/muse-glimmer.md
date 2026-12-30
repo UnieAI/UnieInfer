@@ -53,4 +53,4 @@ ts serve /path/to/Muse-Glimmer-1.5-30B-NVFP4 \
 On the GB10 the device and the host share one memory. Set `--max-total-tokens`
 and `--kvstore-size` explicitly, and leave room for everything else the machine
 runs. With these values one GB10 decodes about 16 tokens/s for one request and
-15 tokens/s for each of four, and reads a prompt of 6,671 tokens in 3.2 s.
+15 tokens/s for each of four, and reads a prompt of 6,671 tokens in 2.5 s.

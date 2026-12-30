@@ -66,7 +66,8 @@ def _quantize_nvfp4_torch(
 
 
 @requires_flashinfer_nvfp4_a16
-@pytest.mark.parametrize("m", [1, 17, 40, 300])
+# 2,500 rows are computed in pieces on SM121, with a short last one.
+@pytest.mark.parametrize("m", [1, 17, 40, 300, 2500])
 def test_flashinfer_nvfp4_a16_matches_dequantized_reference(m: int) -> None:
 
     torch.manual_seed(20260902 + m)
