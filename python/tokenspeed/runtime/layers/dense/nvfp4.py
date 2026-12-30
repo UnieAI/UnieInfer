@@ -21,6 +21,7 @@
 import logging
 
 import torch
+from tokenspeed_kernel.ops.activation.cuda import silu_and_mul_fuse_nvfp4_quant
 from tokenspeed_kernel.ops.gemm import (
     has_flashinfer_cute_dsl_nvfp4_a16 as kernel_has_flashinfer_cute_dsl_nvfp4_a16,
 )
@@ -37,6 +38,7 @@ from tokenspeed_kernel.ops.gemm import (
 from tokenspeed_kernel.ops.quantization.flashinfer import fp4_quantize
 from torch.nn.parameter import Parameter
 
+from tokenspeed.runtime.layers.activation import SiluAndMul
 from tokenspeed.runtime.layers.quantization.base_config import QuantizeMethodBase
 
 logger = logging.getLogger(__name__)
@@ -215,6 +217,26 @@ class Nvfp4LinearMethod(QuantizeMethodBase):
             override=kernel_override,
         )
         return out.view(x_fp4.size(0), w_n)
+
+    def apply_with_activation(
+        self,
+        layer: torch.nn.Module,
+        x: torch.Tensor,
+        activation: torch.nn.Module,
+        bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """SwiGLU before this linear, computed with its input quantization in
+        one kernel, so the BF16 product is never written to memory."""
+        if (
+            isinstance(activation, SiluAndMul)
+            and activation.swiglu_limit is None
+            and x.ndim == 2
+            and x.dtype == torch.bfloat16
+            and x.stride(-1) == 1
+        ):
+            x = silu_and_mul_fuse_nvfp4_quant(x, layer.input_scale_inv)
+            return self.apply(layer, x, bias)
+        return self.apply(layer, activation(x), bias)
 
 
 class Nvfp4W4A16LinearMethod(QuantizeMethodBase):

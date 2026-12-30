@@ -613,27 +613,37 @@ def test_quantized_projections_match_their_checkpoint_weights(
     cached = CachedModel(raw, tensors, tmp_path_factory.mktemp("glimmer_nvfp4"))
     errors: dict[tuple[str, int], float] = {}
 
-    def record(name: str, method, apply):
+    def record(name: str, method, original):
         weight = torch.cat(
             [dequantized[t] for t in checkpoint_tensors(f"{name}.weight")]
         ).cuda()
 
-        def checked(layer, x, bias=None):
-            output = apply(layer, x, bias)
-            rows = x.float()
+        def check(output, rows):
+            rows = rows.float()
             if ".mlp." in name:
                 rows = fake_quantize_nvfp4(rows, INPUT_SCALE)
             want = rows @ weight.float().T
-            errors[name, len(x)] = ((output.float() - want).norm() / want.norm()).item()
+            error = (output.float() - want).norm() / want.norm()
+            errors[name, len(rows)] = error.item()
             return output
 
-        method.apply = checked
+        method.apply = lambda layer, x, bias=None: check(
+            original.apply(layer, x, bias), x
+        )
+        if name.endswith("down_proj"):
+            # The MLP hands this projection its activation to compute as well.
+            method.apply_with_activation = (
+                lambda layer, x, activation, bias=None: check(
+                    original.apply_with_activation(layer, x, activation, bias),
+                    activation(x),
+                )
+            )
 
     for name, module in cached.model.named_modules():
         method = getattr(module, "quant_method", None)
         if method is not None and "embed_tokens" not in name:
             module.quant_method = copy.copy(method)
-            record(name, module.quant_method, method.apply)
+            record(name, module.quant_method, method)
 
     prompt = PAGE - 3
     cached.forward(ids, 0, prompt)
