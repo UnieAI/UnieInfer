@@ -223,7 +223,7 @@ class Nvfp4W4A16LinearMethod(QuantizeMethodBase):
     def __init__(self, quant_config):
         if not kernel_has_flashinfer_cute_dsl_nvfp4_a16():
             raise RuntimeError(
-                "NVFP4 W4A16 requires SM100/SM103 and compatible FlashInfer"
+                "NVFP4 W4A16 requires SM100, SM103 or SM121 and compatible FlashInfer"
             )
         self.quant_config = quant_config
         self.group_size = quant_config.group_size

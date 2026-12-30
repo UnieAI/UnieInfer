@@ -28,10 +28,11 @@ The vision tower and its adapter have Muse Spark's architecture.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from functools import partial
 
 import torch
+from tokenspeed_kernel.numerics.torch.quantization import dequantize_nvfp4_blocks
 
 # Imported directly: the in-place gate has one portable Triton implementation
 # and no registry entry to select.
@@ -50,13 +51,17 @@ from tokenspeed.runtime.layers.linear import (
     MergedColumnParallelLinear,
     RowParallelLinear,
 )
-from tokenspeed.runtime.layers.logits_processor import LogitsProcessor
+from tokenspeed.runtime.layers.logits_processor import (
+    LogitsProcessor,
+    should_apply_lm_head_quant_method,
+)
 from tokenspeed.runtime.layers.mlp import GatedMLP, gated_activation
 from tokenspeed.runtime.layers.paged_attention import (
     PagedAttention,
     hf_sliding_window_to_window_left,
 )
 from tokenspeed.runtime.layers.quantization.base_config import QuantizationConfig
+from tokenspeed.runtime.layers.quantization.modelopt_mixed import ModelOptMixedConfig
 from tokenspeed.runtime.layers.rotary_embedding import get_rope
 from tokenspeed.runtime.layers.vocab_parallel_embedding import VocabParallelEmbedding
 from tokenspeed.runtime.model_loader.weight_utils import default_weight_loader
@@ -320,21 +325,25 @@ class MuseGlimmerModel(BaseTransformerModel):
         )
 
 
-# Decoder-layer parameters whose checkpoint tensors have other names. Several
-# tensors fill one fused parameter in the order listed.
-_LAYER_CHECKPOINT_TENSORS = {
-    "self_attn.qkv_proj.weight": (
-        "self_attn.q_proj.weight",
-        "self_attn.k_proj.weight",
-        "self_attn.v_proj.weight",
-        "self_attn.gate_proj.weight",
+# Decoder-layer modules whose checkpoint modules have other names. Several
+# modules fill one fused module in the order listed. A quantized module's
+# weight, block scales and tensor scales all follow its name.
+_LAYER_CHECKPOINT_MODULES = {
+    "self_attn.qkv_proj": (
+        "self_attn.q_proj",
+        "self_attn.k_proj",
+        "self_attn.v_proj",
+        "self_attn.gate_proj",
     ),
-    "mlp.gate_up_proj.weight": ("mlp.gate_proj.weight", "mlp.up_proj.weight"),
-    "attn_output_layernorm.weight": ("post_attention_layernorm.weight",),
-    "post_attention_layernorm.weight": ("pre_feedforward_layernorm.weight",),
-    "mlp_output_layernorm.weight": ("post_feedforward_layernorm.weight",),
+    "mlp.gate_up_proj": ("mlp.gate_proj", "mlp.up_proj"),
+    "attn_output_layernorm": ("post_attention_layernorm",),
+    "post_attention_layernorm": ("pre_feedforward_layernorm",),
+    "mlp_output_layernorm": ("post_feedforward_layernorm",),
 }
 _VISION_PREFIX = "model.vision_"
+_EMBEDDING = "model.language_model.embed_tokens"
+# Vocabulary rows dequantized at once, which bounds the FP32 working memory.
+_EMBEDDING_CHUNK_ROWS = 16384
 
 
 def checkpoint_tensors(parameter: str) -> tuple[str, ...]:
@@ -356,14 +365,40 @@ def checkpoint_tensors(parameter: str) -> tuple[str, ...]:
     if not name.startswith("layers."):
         return (f"model.language_model.{name}",)
     _, layer_id, leaf = name.split(".", 2)
+    module, tensor = leaf.rsplit(".", 1)
     return tuple(
-        f"model.language_model.layers.{layer_id}.{tensor}"
-        for tensor in _LAYER_CHECKPOINT_TENSORS.get(leaf, (leaf,))
+        f"model.language_model.layers.{layer_id}.{source}.{tensor}"
+        for source in _LAYER_CHECKPOINT_MODULES.get(module, (module,))
     )
 
 
+def dequantize_embedding(
+    codes: torch.Tensor, block_scales: torch.Tensor, tensor_scale: torch.Tensor
+) -> torch.Tensor:
+    """BF16 embedding rows of an NVFP4 vocabulary table.
+
+    A lookup reads single rows, so packed rows would save memory but no
+    bandwidth, and every lookup would have to unpack them.
+
+    Args:
+        codes: Packed E2M1 values ``[V, H / 2]``.
+        block_scales: E4M3 scales ``[V, H / 16]``.
+        tensor_scale: The table's FP32 scale.
+    """
+    rows = torch.empty(
+        (codes.shape[0], codes.shape[1] * 2), dtype=torch.bfloat16, device=codes.device
+    )
+    for part, code, scale in zip(
+        rows.split(_EMBEDDING_CHUNK_ROWS),
+        codes.split(_EMBEDDING_CHUNK_ROWS),
+        block_scales.split(_EMBEDDING_CHUNK_ROWS),
+    ):
+        part.copy_(dequantize_nvfp4_blocks(code, scale) * tensor_scale.float())
+    return rows
+
+
 class MuseGlimmerLogitsProcessor(LogitsProcessor):
-    """Project hidden states with the BF16 vocabulary head into FP32 logits.
+    """Project hidden states with the BF16 or NVFP4 vocabulary head into FP32 logits.
 
     The soft cap squeezes the leading logits into 16 to 20, where BF16 values
     are 0.125 apart: rounding there often ties the best two tokens.
@@ -375,6 +410,12 @@ class MuseGlimmerLogitsProcessor(LogitsProcessor):
         lm_head: VocabParallelEmbedding,
         embedding_bias: torch.Tensor | None,
     ) -> torch.Tensor:
+        if should_apply_lm_head_quant_method(lm_head, lm_head.quant_method):
+            # The BF16 x NVFP4 GEMM writes BF16; the multiplier and the softcap
+            # still run in FP32.
+            return lm_head.quant_method.apply(
+                lm_head, hidden_states, embedding_bias
+            ).float()
         return mm(
             hidden_states, lm_head.weight, bias=embedding_bias, out_dtype=torch.float32
         )
@@ -395,6 +436,10 @@ class MuseGlimmerForConditionalGeneration(BaseCausalLM):
 
     model_cls = MuseGlimmerModel
     logits_processor_cls = MuseGlimmerLogitsProcessor
+    quant_module_name_replacements = (
+        ("model.language_model.", "model."),
+        (_VISION_PREFIX, "vision_"),
+    )
 
     def __init__(
         self,
@@ -409,15 +454,26 @@ class MuseGlimmerForConditionalGeneration(BaseCausalLM):
                 "Muse Glimmer supports tensor and data parallelism, not pipeline "
                 "or context parallelism"
             )
-        if quant_config is not None:
+        if quant_config is not None and not isinstance(
+            quant_config, ModelOptMixedConfig
+        ):
             raise ValueError(
-                "Muse Glimmer serves unquantized checkpoints, got quantization "
-                f"{quant_config.get_name()!r}"
+                "Muse Glimmer serves BF16 and ModelOpt mixed-precision NVFP4 "
+                f"checkpoints, got quantization {quant_config.get_name()!r}"
+            )
+        if quant_config is not None and is_multimodal_active:
+            raise ValueError(
+                "Muse Glimmer serves its quantized checkpoint as text only: pass "
+                "--language-model-only"
             )
         if torch.get_default_dtype() != torch.bfloat16:
             raise ValueError("Muse Glimmer requires --dtype bfloat16")
         if getattr(config, "encoder_only", False):
             raise ValueError("Muse Glimmer has no encoder-only role")
+        self._quantized_embedding = (
+            quant_config is not None
+            and quant_config.is_quantized_layer("model.embed_tokens")
+        )
         super().__init__(config=config, mapping=mapping, quant_config=quant_config)
         self.is_multimodal_active = is_multimodal_active
         self.vision_tower: MuseSparkVisionTower | None = None
@@ -540,6 +596,23 @@ class MuseGlimmerForConditionalGeneration(BaseCausalLM):
             .flatten(0, 1)
         )
 
+    @staticmethod
+    def _dequantized_embedding(
+        weights: Iterable[tuple[str, torch.Tensor]],
+    ) -> Iterator[tuple[str, torch.Tensor]]:
+        """Pass tensors through, joining the NVFP4 embedding's three into BF16 rows."""
+        parts: dict[str, torch.Tensor] = {}
+        for name, tensor in weights:
+            module, part = name.rsplit(".", 1)
+            if module != _EMBEDDING:
+                yield name, tensor
+                continue
+            parts[part] = tensor
+            if parts.keys() == {"weight", "weight_scale", "weight_scale_2"}:
+                yield f"{_EMBEDDING}.weight", dequantize_embedding(
+                    parts["weight"], parts["weight_scale"], parts["weight_scale_2"]
+                )
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         """Load checkpoint tensors, skipping the encoder's when it is disabled.
 
@@ -561,14 +634,18 @@ class MuseGlimmerForConditionalGeneration(BaseCausalLM):
                 targets[tensor] = (parameter, shard if len(tensors) > 1 else None)
         loaded: set[str] = set()
         missing = set(targets)
+        if self._quantized_embedding:
+            weights = self._dequantized_embedding(weights)
         for name, tensor in weights:
             if self.vision_tower is None and name.startswith(_VISION_PREFIX):
                 continue
             if name not in targets:
                 raise ValueError(f"Unexpected Muse Glimmer checkpoint tensor {name!r}")
             parameter, shard = targets[name]
-            if parameter.startswith("model.") and name.endswith(
-                (".k_proj.weight", ".v_proj.weight")
+            if (
+                parameter.startswith("model.")
+                and name.rsplit(".", 2)[-2] in ("k_proj", "v_proj")
+                and tensor.dim() == 2
             ):
                 tensor = self._share_kv_heads(tensor)
             param = parameters[parameter]

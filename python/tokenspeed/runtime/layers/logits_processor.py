@@ -131,7 +131,9 @@ def should_apply_lm_head_quant_method(lm_head, quant_method) -> bool:
         return False
 
     if method_name == "Nvfp4W4A16LinearMethod":
-        return lm_head.weight.dtype == torch.uint8 and _has_lm_head_runtime_attrs(
+        # Prepared weights are uint8 rows or, on SM121, int32 tiles.
+        packed = lm_head.weight.dtype in (torch.uint8, torch.int32)
+        return packed and _has_lm_head_runtime_attrs(
             lm_head,
             (
                 "weight_scale",

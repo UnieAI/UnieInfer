@@ -103,7 +103,7 @@ def test_w4a16_routing_rejects_unavailable_backend(monkeypatch):
         }
     )
 
-    with pytest.raises(RuntimeError, match="SM100/SM103.*FlashInfer"):
+    with pytest.raises(RuntimeError, match="SM100, SM103 or SM121.*FlashInfer"):
         config.get_quant_method(
             torch.nn.Linear(1, 1),
             "model.layers.5.mlp.up_proj",

@@ -37,6 +37,20 @@ requires_gpu = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires a GPU"
 )
 
+
+def nvfp4_kernels_available() -> bool:
+    if not torch.cuda.is_available():
+        return False
+    from tokenspeed_kernel.ops.gemm import has_flashinfer_cute_dsl_nvfp4_a16
+
+    return has_flashinfer_cute_dsl_nvfp4_a16()
+
+
+requires_nvfp4 = pytest.mark.skipif(
+    not nvfp4_kernels_available(),
+    reason="requires NVFP4 weights under BF16 activations",
+)
+
 PAGE = 64
 WINDOW = 13
 MAX_LEN = 3 * PAGE
@@ -278,25 +292,89 @@ def reference_logits(
     return cap * torch.tanh(logits / cap)
 
 
+# Static tensor scale of the quantized MLP's input activations.
+INPUT_SCALE = 1 / 64
+
+
+def quantized_checkpoint(
+    raw: dict, weights: dict[str, torch.Tensor]
+) -> tuple[dict, dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+    """The released mixed-precision layout of a BF16 checkpoint.
+
+    The MLP is NVFP4 in weights and activations; the attention projections, the
+    embedding and the head are NVFP4 weights under BF16 activations. Projections
+    that share an input share a tensor scale.
+
+    Returns:
+        ``(raw, tensors, dequantized)``: the config with its quantization, the
+        checkpoint tensors, and the BF16 weights they stand for.
+    """
+    from tokenspeed_kernel.numerics.torch.quantization import (
+        dequantize_nvfp4_blocks,
+        quantize_nvfp4_blocks,
+    )
+
+    layers, tensors, dequantized = {}, {}, {}
+    for name, weight in weights.items():
+        module = name.removesuffix(".weight")
+        if weight.dim() != 2:
+            tensors[name] = dequantized[name] = weight
+            continue
+        in_mlp = ".mlp." in module
+        # Distinct scales per input, so taking another module's shows up.
+        tensor_scale = 0.02 if in_mlp else 0.03
+        if module.endswith((".o_proj", ".down_proj")):
+            tensor_scale *= 2
+        codes, scales = quantize_nvfp4_blocks(weight.float() / tensor_scale)
+        tensors[name] = codes
+        tensors[f"{module}.weight_scale"] = scales
+        tensors[f"{module}.weight_scale_2"] = torch.tensor(tensor_scale)
+        if in_mlp:
+            tensors[f"{module}.input_scale"] = torch.tensor(INPUT_SCALE)
+        layers[module] = {
+            "quant_algo": "NVFP4" if in_mlp else "W4A16_NVFP4",
+            "group_size": 16,
+        }
+        values = dequantize_nvfp4_blocks(codes, scales) * tensor_scale
+        dequantized[name] = values.bfloat16()
+    raw = copy.deepcopy(raw)
+    raw["quantization_config"] = {
+        "quant_method": "modelopt",
+        "quant_algo": "MIXED_PRECISION",
+        "quantized_layers": layers,
+    }
+    return raw, tensors, dequantized
+
+
 def prompt_ids(raw: dict, tokens: int) -> torch.Tensor:
     vocab = raw["text_config"]["vocab_size"]
     return torch.randint(vocab, (tokens,), generator=torch.Generator().manual_seed(1))
 
 
 def build_model(raw: dict, device: str, mapping=None, multimodal: bool = False):
+    """The model as the loader builds it, before its weights load."""
     from tokenspeed.runtime.configs.muse_glimmer_config import MuseGlimmerConfig
     from tokenspeed.runtime.distributed.mapping import Mapping
+    from tokenspeed.runtime.layers.quantization.modelopt_mixed import (
+        ModelOptMixedConfig,
+    )
     from tokenspeed.runtime.model_loader.utils import set_default_torch_dtype
     from tokenspeed.runtime.models.muse_glimmer import (
         MuseGlimmerForConditionalGeneration,
     )
 
     config = MuseGlimmerConfig(**copy.deepcopy(raw))
+    quant_config = None
+    if "quantization_config" in raw:
+        quant_config = ModelOptMixedConfig.from_config(raw["quantization_config"])
+        quant_config.apply_checkpoint_name_replacements(
+            MuseGlimmerForConditionalGeneration.quant_module_name_replacements
+        )
     with set_default_torch_dtype(torch.bfloat16), torch.device(device):
         return MuseGlimmerForConditionalGeneration(
             config,
             mapping or Mapping(rank=0, world_size=1),
-            quant_config=None,
+            quant_config=quant_config,
             is_multimodal_active=multimodal,
             mm_attention_backend=None,
         )
@@ -321,6 +399,7 @@ class CachedModel:
 
         from tokenspeed.runtime.layers.attention.registry import create_attn_components
         from tokenspeed.runtime.layers.paged_attention import bind_cache_groups
+        from tokenspeed.runtime.model_loader.loader import run_post_load_hooks
 
         (directory / "config.json").write_text(json.dumps(raw))
         # Each of the four cache groups gets its own pages; page 0 is reserved.
@@ -335,6 +414,7 @@ class CachedModel:
         )
         self.model = build_model(raw, "cuda", args.mapping, multimodal)
         self.model.load_weights(weights.items())
+        run_post_load_hooks(self.model, torch.device("cuda"))
         build = create_attn_components(
             args,
             model_config(args),
@@ -484,6 +564,74 @@ def test_supplied_embeddings_pass_the_embedding_norm(cached, weights, ids):
     assert torch.equal(got, cached.forward(ids, 0, length))
 
 
+@requires_nvfp4
+def test_quantized_projections_match_their_checkpoint_weights(
+    raw, weights, ids, tmp_path_factory
+):
+    """Each quantized projection computes the product its checkpoint tensors stand for.
+
+    The logits cannot show this: 4-bit activations turn BF16 rounding into code
+    flips, and with random weights a change of 0.1% in the weights moves the
+    reference's own logits as far as a wrong projection would.
+    """
+    from tokenspeed_kernel.numerics.torch.quantization import fake_quantize_nvfp4
+
+    from tokenspeed.runtime.models.muse_glimmer import checkpoint_tensors
+
+    raw, tensors, dequantized = quantized_checkpoint(raw, weights)
+    cached = CachedModel(raw, tensors, tmp_path_factory.mktemp("glimmer_nvfp4"))
+    errors: dict[tuple[str, int], float] = {}
+
+    def record(name: str, method, apply):
+        weight = torch.cat(
+            [dequantized[t] for t in checkpoint_tensors(f"{name}.weight")]
+        ).cuda()
+
+        def checked(layer, x, bias=None):
+            output = apply(layer, x, bias)
+            rows = x.float()
+            if ".mlp." in name:
+                rows = fake_quantize_nvfp4(rows, INPUT_SCALE)
+            want = rows @ weight.float().T
+            errors[name, len(x)] = ((output.float() - want).norm() / want.norm()).item()
+            return output
+
+        method.apply = checked
+
+    for name, module in cached.model.named_modules():
+        method = getattr(module, "quant_method", None)
+        if method is not None and "embed_tokens" not in name:
+            module.quant_method = copy.copy(method)
+            record(name, module.quant_method, method.apply)
+
+    prompt = PAGE - 3
+    cached.forward(ids, 0, prompt)
+    cached.forward(ids, prompt, prompt + 1)
+    layers = len(raw["text_config"]["layer_types"])
+    # Four projections a layer in prefill and in decode, and the head on the one
+    # sampled row of each.
+    assert len(errors) == 2 * 4 * layers + 1
+    for (name, rows), error in errors.items():
+        # The activation quantizer breaks some rounding ties the other way than
+        # the reference, which is worth 1% here. A wrong input scale costs 12%.
+        assert error < (0.03 if ".mlp." in name else 0.01), (name, rows, error)
+
+
+def test_quantized_embedding_loads_as_bf16_rows():
+    from tokenspeed.runtime.models.muse_glimmer import dequantize_embedding
+
+    # Codes 1.0, -6.0, 0.5 and 0 fill each block's first four places.
+    codes = torch.zeros(2, 16, dtype=torch.uint8)
+    codes[:, (0, 8)] = 0x2 | 0xF << 4
+    codes[:, (1, 9)] = 0x1
+    block_scales = torch.tensor([[1.0, 2.0], [0.5, 4.0]]).to(torch.float8_e4m3fn)
+    rows = dequantize_embedding(codes, block_scales, torch.tensor(0.25))
+    assert rows.dtype == torch.bfloat16
+    first = rows.unflatten(1, (2, 16))[:, :, :4].float()
+    values = torch.tensor([1.0, -6.0, 0.5, 0.0]) * 0.25
+    assert torch.equal(first, block_scales.float()[..., None] * values)
+
+
 def media_item(raw: dict, modality, grid: list[int], runs, seed: int):
     """An image or a clip of random patches whose rows fill ``runs`` of the prompt."""
     from tokenspeed.runtime.multimodal.inputs import Modality, MultimodalDataItem
@@ -622,7 +770,7 @@ def test_unsupported_launches_are_refused(raw):
     with set_default_torch_dtype(torch.bfloat16):
         with pytest.raises(ValueError, match="not pipeline"):
             launch(Mapping(0, 2, pp_size=2))
-        with pytest.raises(ValueError, match="unquantized"):
+        with pytest.raises(ValueError, match="mixed-precision NVFP4"):
             launch(one_gpu, Mxfp4Config())
     with set_default_torch_dtype(torch.float16):
         with pytest.raises(ValueError, match="bfloat16"):
