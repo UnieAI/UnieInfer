@@ -41,8 +41,8 @@ from tokenspeed_kernel.thirdparty.msa.cute.quantize import (
 def _requires_flashinfer_nvfp4_a16() -> str | None:
     if not torch.cuda.is_available():
         return "requires CUDA"
-    if torch.cuda.get_device_capability() not in ((10, 0), (10, 3)):
-        return "FlashInfer CuTe-DSL W4A16 requires SM100 or SM103"
+    if torch.cuda.get_device_capability() not in ((10, 0), (10, 3), (12, 1)):
+        return "FlashInfer CuTe-DSL W4A16 requires SM100, SM103 or SM121"
 
     if not kernel_has_flashinfer_cute_dsl_nvfp4_a16():
         return "FlashInfer CuTe-DSL W4A16 entry points are unavailable"
@@ -66,7 +66,7 @@ def _quantize_nvfp4_torch(
 
 
 @requires_flashinfer_nvfp4_a16
-@pytest.mark.parametrize("m", [1, 17])
+@pytest.mark.parametrize("m", [1, 17, 40, 300])
 def test_flashinfer_nvfp4_a16_matches_dequantized_reference(m: int) -> None:
 
     torch.manual_seed(20260902 + m)
@@ -138,7 +138,9 @@ def test_prepare_nvfp4_a16_normalizes_scalar_alpha() -> None:
         packed, scales, alpha
     )
 
-    assert prepared_scales.ndim == 6
+    # SM121 tiles the scales with the weight; the others view them in place.
+    tiled = torch.cuda.get_device_capability() == (12, 1)
+    assert prepared_scales.ndim == (2 if tiled else 6)
     assert prepared_alpha is not None
     assert prepared_alpha.shape == (1,)
     assert prepared_alpha.dtype == torch.float32

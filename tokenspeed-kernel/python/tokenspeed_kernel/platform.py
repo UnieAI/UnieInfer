@@ -187,6 +187,11 @@ class PlatformInfo:
         return self.is_nvidia and self.arch_version.major == 10
 
     @property
+    def is_sm121(self) -> bool:
+        """The GB10 (DGX Spark), whose kernels often differ from SM100's."""
+        return self.is_nvidia and self.arch_version == ArchVersion(12, 1)
+
+    @property
     def is_ampere(self) -> bool:
         return self.is_nvidia and self.arch_version.major == 8
 

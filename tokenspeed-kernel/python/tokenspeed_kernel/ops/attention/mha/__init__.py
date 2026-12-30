@@ -21,7 +21,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import torch
 from tokenspeed_kernel.ops.layernorm import weightless_rmsnorm_gated_sigmoid
@@ -333,6 +333,9 @@ def mha_prefill(
         )
 
 
+_HOST_PLANNED_EXTEND_KERNELS = frozenset({"flashinfer_paged_mha_extend_with_kvcache"})
+
+
 def mha_extend_with_kvcache(
     # attention inputs
     q: torch.Tensor,
@@ -355,6 +358,8 @@ def mha_extend_with_kvcache(
     k_scale: torch.Tensor | None = None,
     v_scale: torch.Tensor | None = None,
     fp8_kv_scales: tuple[float, float] | None = None,
+    cu_seqlens_q_cpu: Sequence[int] | None = None,
+    cache_seqlens_cpu: Sequence[int] | None = None,
     # dispatch options
     override: str | None = None,
     solution: str | None = None,
@@ -391,6 +396,10 @@ def mha_extend_with_kvcache(
         fp8_kv_scales: ``(k_scale, v_scale)`` of a per-tensor scaled FP8
             cache, whose rows hold ``K / k_scale`` and ``V / v_scale``;
             ``None`` for a unit-scale cache.
+        cu_seqlens_q_cpu: ``cu_seqlens_q`` on the host, or ``None``.
+        cache_seqlens_cpu: ``cache_seqlens`` on the host, or ``None`` when the
+            lengths live only on the device. A kernel that plans on the host is
+            selected only when both are given.
         override: Optional kernel override name.
         solution: Optional kernel solution to force through normal selection.
 
@@ -409,6 +418,7 @@ def mha_extend_with_kvcache(
         "return_lse": return_lse,
         "sinks": sinks is not None,
         "sliding_window": window_left >= 0,
+        "host_lengths": cu_seqlens_q_cpu is not None and cache_seqlens_cpu is not None,
     }
     kernel = select_kernel(
         "attention",
@@ -418,6 +428,14 @@ def mha_extend_with_kvcache(
         solution=solution,
         override=override,
     )
+
+    # Only a kernel that plans on the host takes the host lengths.
+    if kernel.name in _HOST_PLANNED_EXTEND_KERNELS:
+        scale_kwargs = {
+            **scale_kwargs,
+            "cu_seqlens_q_cpu": cu_seqlens_q_cpu,
+            "cache_seqlens_cpu": cache_seqlens_cpu,
+        }
 
     # Record shapes
     shape_params = {

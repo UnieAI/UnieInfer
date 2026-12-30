@@ -76,7 +76,7 @@ if platform.is_nvidia:
         return mxfp8_quantize(x, False, enable_pdl=resolve_enable_pdl(enable_pdl))
 
 
-if platform.is_nvidia and platform.is_blackwell:
+if platform.is_blackwell or platform.is_sm121:
     from flashinfer import fp4_quantize as _fp4_quantize
     from flashinfer import (
         nvfp4_block_scale_interleave,

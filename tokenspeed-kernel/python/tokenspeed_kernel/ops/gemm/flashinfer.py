@@ -522,7 +522,7 @@ if cublas_fp8_gemm is not error_fn:
 
 mm_fp4 = error_fn
 
-if platform.is_nvidia and platform.is_blackwell:
+if platform.is_blackwell or platform.is_sm121:
     from flashinfer import mm_fp4
 
 if mm_fp4 is not error_fn:
@@ -567,6 +567,23 @@ if mm_fp4 is not error_fn:
             out.copy_(output)
             return out
         return output
+
+    # On SM121 cuBLASLt matches this kernel at small M but takes 3.7x its time at
+    # M=1024, N=19968, K=6656, so this entry outranks it there.
+    register_kernel(
+        "gemm",
+        "mm",
+        name="flashinfer_mm_nvfp4_sm121",
+        solution="flashinfer",
+        capability=CapabilityRequirement(
+            min_arch_version=ArchVersion(12, 1),
+            max_arch_version=ArchVersion(12, 1),
+            vendors=frozenset({"nvidia"}),
+        ),
+        signatures=_NVFP4_FORMAT_SIGNATURES,
+        traits={},
+        priority=Priority.SPECIALIZED + 4,
+    )(flashinfer_mm_nvfp4)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -697,23 +714,26 @@ _CUTE_DSL_SM100_ARCHS = frozenset({ArchVersion(10, 0), ArchVersion(10, 3)})
 
 
 # ===-----------------------------------------------------------------------===#
-# BF16 x NVFP4: FlashInfer CuTe DSL (NVIDIA SM100, SM103)
+# BF16 x NVFP4: FlashInfer CuTe DSL (NVIDIA SM100, SM103, SM121)
 # ===-----------------------------------------------------------------------===#
 
 
 _mm_bf16_fp4 = error_fn
 _prepare_bf16_fp4_weights = error_fn
+_NVFP4_A16_ARCHS = _CUTE_DSL_SM100_ARCHS | {ArchVersion(12, 1)}
 
-if platform.is_nvidia and platform.arch_version in _CUTE_DSL_SM100_ARCHS:
+if platform.is_nvidia and platform.arch_version in _NVFP4_A16_ARCHS:
     from flashinfer.gemm import mm_bf16_fp4 as _mm_bf16_fp4
     from flashinfer.gemm import prepare_bf16_fp4_weights as _prepare_bf16_fp4_weights
 
+# The weight and scale dtypes prepare_nvfp4_a16_weights returns: canonical
+# rows on SM100 and SM103, FlashInfer's own tiling on SM121.
 _NVFP4_A16_FORMAT_SIGNATURES = frozenset(
     format_signature(
         a=dense_tensor_format(torch.bfloat16),
         b=tensor_format(
             "nvfp4",
-            torch.uint8,
+            weight_dtype,
             scale=ScaleFormat(
                 storage_dtype=scale_dtype,
                 granularity="block",
@@ -721,15 +741,53 @@ _NVFP4_A16_FORMAT_SIGNATURES = frozenset(
             ),
         ),
     )
-    for scale_dtype in (torch.float8_e4m3fn, torch.uint8)
+    for weight_dtype, scale_dtype in (
+        (torch.uint8, torch.float8_e4m3fn),
+        (torch.uint8, torch.uint8),
+        (torch.int32, torch.uint8),
+    )
 )
+
+
+def _check_nvfp4_a16_scales(weight: torch.Tensor, scales: torch.Tensor | None) -> None:
+    """Refuse scales that prepare_nvfp4_a16_weights did not return with ``weight``."""
+    if weight.dtype == torch.int32:
+        # SM121: [K / 16, 2 N] codes under [K / 16, N] scales.
+        k_blocks, n = weight.shape[0], weight.shape[1] // 2
+        expected_shape, expected_stride = (k_blocks, n), (n, 1)
+    else:
+        n, k = weight.shape[0], weight.shape[1] * 2
+        n_tiles = (n + 127) // 128
+        k_tiles = (k // 16 + 3) // 4
+        expected_shape = (32, 4, n_tiles, 4, k_tiles, 1)
+        expected_stride = (
+            16,
+            4,
+            k_tiles * 512,
+            1,
+            512,
+            n_tiles * k_tiles * 512,
+        )
+    if (
+        scales is None
+        or tuple(scales.shape) != expected_shape
+        or tuple(scales.stride()) != expected_stride
+    ):
+        shape = None if scales is None else tuple(scales.shape)
+        stride = None if scales is None else tuple(scales.stride())
+        raise ValueError(
+            f"nvfp4_a16 B_scales must be the {len(expected_shape)}-D view "
+            "returned by prepare_nvfp4_a16_weights; expected "
+            f"shape={expected_shape}, stride={expected_stride}, "
+            f"got shape={shape}, stride={stride}"
+        )
 
 
 def has_flashinfer_cute_dsl_nvfp4_a16() -> bool:
     """Whether FlashInfer's CuTe-DSL BF16 x NVFP4 GEMM is usable here.
 
     Returns:
-        True on SM100 or SM103 when both the preparation and GEMM entry points
+        True on SM100, SM103 or SM121 when both the preparation and GEMM entry points
         are available.
     """
     return _mm_bf16_fp4 is not error_fn and _prepare_bf16_fp4_weights is not error_fn
@@ -772,7 +830,7 @@ if has_flashinfer_cute_dsl_nvfp4_a16():
         solution="flashinfer",
         capability=CapabilityRequirement(
             min_arch_version=ArchVersion(10, 0),
-            max_arch_version=ArchVersion(10, 3),
+            max_arch_version=ArchVersion(12, 1),
             vendors=frozenset({"nvidia"}),
         ),
         signatures=_NVFP4_A16_FORMAT_SIGNATURES,
@@ -795,10 +853,9 @@ if has_flashinfer_cute_dsl_nvfp4_a16():
 
         Args:
             A: Dense BF16 activation shaped ``[M, K]``.
-            B: Packed uint8 weight returned by
-                :func:`prepare_nvfp4_a16_weights`.
+            B: Packed weight returned by :func:`prepare_nvfp4_a16_weights`.
             A_scales: Must be None because activations are dense.
-            B_scales: Six-dimensional scale view returned by
+            B_scales: The weight's scales returned by
                 :func:`prepare_nvfp4_a16_weights`.
             out_dtype: Requested output dtype.
             alpha: Prepared optional float32 global scale.
@@ -813,31 +870,7 @@ if has_flashinfer_cute_dsl_nvfp4_a16():
             raise ValueError(
                 "nvfp4_a16 uses dense BF16 activations and requires A_scales=None"
             )
-        n, k = B.shape[0], B.shape[1] * 2
-        n_tiles = (n + 127) // 128
-        k_tiles = (k // 16 + 3) // 4
-        expected_scale_shape = (32, 4, n_tiles, 4, k_tiles, 1)
-        expected_scale_stride = (
-            16,
-            4,
-            k_tiles * 512,
-            1,
-            512,
-            n_tiles * k_tiles * 512,
-        )
-        if (
-            B_scales is None
-            or tuple(B_scales.shape) != expected_scale_shape
-            or tuple(B_scales.stride()) != expected_scale_stride
-        ):
-            shape = None if B_scales is None else tuple(B_scales.shape)
-            stride = None if B_scales is None else tuple(B_scales.stride())
-            raise ValueError(
-                "nvfp4_a16 B_scales must be the 6-D view returned by "
-                "prepare_nvfp4_a16_weights; expected "
-                f"shape={expected_scale_shape}, stride={expected_scale_stride}, "
-                f"got shape={shape}, stride={stride}"
-            )
+        _check_nvfp4_a16_scales(B, B_scales)
         if block_size is not None and tuple(block_size) != (16,):
             raise ValueError(f"nvfp4_a16 requires block_size=[16], got {block_size}")
         direct_out = out is None or out.is_contiguous()

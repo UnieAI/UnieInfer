@@ -464,6 +464,10 @@ def _is_blackwell_sm103(platform: PlatformInfo) -> bool:
     return platform.is_blackwell and platform.arch_version == ArchVersion(10, 3)
 
 
+def _is_sm121(platform: PlatformInfo) -> bool:
+    return platform.is_sm121
+
+
 def _is_blackwell_plus(platform: PlatformInfo) -> bool:
     return platform.is_blackwell_plus
 
@@ -1550,6 +1554,25 @@ def _mm_nvfp4_a16() -> torch.Tensor:
     )
 
 
+def test_gemm_nvfp4_a16_tiled_weight_counts_rows_from_its_tiles(monkeypatch) -> None:
+    # SM121's prepared weight: [K / 16, 2 N] codes under [K / 16, N] scales.
+    n, k = 192, 1024
+    a = torch.empty((4, k), dtype=torch.bfloat16)
+    b = torch.empty((k // 16, 2 * n), dtype=torch.int32)
+    b_scales = torch.empty((k // 16, n), dtype=torch.uint8)
+
+    def kernel(A, B, A_scales, B_scales, out_dtype, **kwargs) -> torch.Tensor:
+        return torch.empty((A.shape[0], B_scales.shape[1]), dtype=out_dtype)
+
+    def select(family, mode, signature, *, traits, **kwargs) -> SelectedKernel:
+        assert (traits["m"], traits["n"], traits["k"]) == (4, n, k)
+        assert signature in _gemm_flashinfer._NVFP4_A16_FORMAT_SIGNATURES
+        return SelectedKernel("test_nvfp4_a16_tiles", kernel)
+
+    monkeypatch.setattr(_gemm_pkg, "select_kernel", select)
+    assert kernel_mm(a, b, B_scales=b_scales, quant="nvfp4_a16").shape == (4, n)
+
+
 @pytest.mark.parametrize("scale_dtype", [torch.float8_e4m3fn, torch.uint8])
 def test_gemm_nvfp4_a16_signature_is_dense_by_block16(
     scale_dtype: torch.dtype,
@@ -1647,6 +1670,7 @@ def _attention_extend(
     dtype: torch.dtype = torch.bfloat16,
     head_dim: int = 64,
     page: int = 64,
+    host_lengths: bool = False,
 ) -> object:
     q = torch.empty((4, 16, head_dim), dtype=dtype)
     cu_seqlens_q = torch.tensor([0, 2, 4], dtype=torch.int32)
@@ -1665,6 +1689,8 @@ def _attention_extend(
         cache_seqlens,
         max_seqlen_q=2,
         max_seqlen_k=128,
+        cu_seqlens_q_cpu=[0, 2, 4] if host_lengths else None,
+        cache_seqlens_cpu=[64, 128] if host_lengths else None,
         solution=solution,
     )
 
@@ -6356,6 +6382,32 @@ _CASES = [
         _attention_merge_state,
     ),
     _case(
+        _is_sm121,
+        "sm121",
+        "attention",
+        "mha_extend_with_kvcache",
+        "flashinfer_paged_mha_extend_with_kvcache",
+        partial(_attention_extend, host_lengths=True),
+        id_suffix="host-lengths",
+    ),
+    _case(
+        _is_sm121,
+        "sm121",
+        "attention",
+        "mha_extend_with_kvcache",
+        "triton_mha_extend_with_kvcache",
+        _attention_extend,
+        id_suffix="device-lengths",
+    ),
+    _case(
+        _is_sm121,
+        "sm121",
+        "attention",
+        "mha_decode_with_kvcache",
+        "triton_mha_decode_with_kvcache",
+        _attention_decode,
+    ),
+    _case(
         _is_blackwell_sm103,
         "blackwell-sm103",
         "attention",
@@ -7399,6 +7451,14 @@ _CASES = [
         partial(_mm_nvfp4, 4, 128, 64),
     ),
     _case(
+        _is_sm121,
+        "sm121",
+        "gemm",
+        "mm",
+        "flashinfer_mm_nvfp4_sm121",
+        partial(_mm_nvfp4, 4, 128, 64),
+    ),
+    _case(
         _is_blackwell_plus,
         "blackwell-plus",
         "gemm",
@@ -8055,6 +8115,7 @@ _ARCH_FIXTURES: dict[str, tuple[str, ...]] = {
     "hopper-plus": ("h100_platform", "b200_platform", "b300_platform"),
     "blackwell-sm100": ("b200_platform",),
     "blackwell-sm103": ("b300_platform",),
+    "sm121": ("gb10_platform",),
     "blackwell-plus": ("b200_platform", "b300_platform"),
     "cdna4": ("mi350_platform",),
     "cdna5": ("mi450_platform",),
