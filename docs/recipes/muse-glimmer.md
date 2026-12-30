@@ -30,3 +30,27 @@ Add `--language-model-only` to leave the image and video encoder out.
   context. The two kinds have separate KV pages.
 - Tensor and data parallelism are supported. Pipeline and context parallelism
   are refused at startup.
+
+## Serve the NVFP4 checkpoint
+
+The NVFP4 checkpoint takes about 17 GB on disk. Its MLP is NVFP4 in weights and
+activations; the attention projections, the embedding and the head are NVFP4
+weights under BF16 activations. It needs FlashInfer's CuTe-DSL BF16 x NVFP4 GEMM
+(NVIDIA Blackwell, including the GB10) and serves text only:
+
+```bash
+ts serve /path/to/Muse-Glimmer-1.5-30B-NVFP4 \
+  --served-model-name glimmer \
+  --language-model-only \
+  --attention-backend mha \
+  --kv-cache-dtype bfloat16 \
+  --max-model-len 131072 \
+  --max-num-seqs 4 \
+  --max-total-tokens 530000 \
+  --disable-prefill-graph
+```
+
+On the GB10 the device and the host share one memory. Set `--max-total-tokens`
+and `--kvstore-size` explicitly, and leave room for everything else the machine
+runs. With these values one GB10 decodes about 16 tokens/s for one request and
+15 tokens/s for each of four, and reads a prompt of 6,671 tokens in 3.2 s.
