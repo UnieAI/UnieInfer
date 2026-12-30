@@ -79,3 +79,19 @@ greedy decoding of 128 to 256 tokens:
 | 4 | 6,671 | 14.9 | 20-45 |
 
 The draft does not shorten the time to the first token.
+
+`--speculative-num-draft-tokens 8` verifies half the block. On the GB10 it was no
+faster for one or four requests, because a step reads every weight whatever its
+width; it accepted 20% to 35% fewer tokens per step on code. Keep the default.
+
+## Keep conversations across a restart
+
+Add a Host tier and a [local directory](../configuration/cache-tiers.md#a-local-directory-that-outlives-the-process)
+with the `async` values shown there. On one GB10 with `--kvstore-size 20`, a prompt
+of 13,160 tokens took 4.9 s to its first token when nothing was cached and 0.8 s
+as the first long prompt after a restart; one of 24,160 tokens took 1.0 s after
+the restart.
+
+For several users, add
+`--chunked-prefill-size 4096 --prefill-decode-min-interval 3 --prefill-scheduling-policy short-prefill-first`,
+which lets running answers continue while long prompts are read.

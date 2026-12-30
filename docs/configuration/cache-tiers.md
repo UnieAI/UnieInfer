@@ -261,9 +261,21 @@ the previous one cached. It needs no other process:
 --kvstore-size 8 --kvstore-storage-backend file \
 --kvstore-storage-backend-extra-config '{
   "path": "/nvme/tokenspeed-l3", "capacity_gb": 200,
-  "min_free_gb": 100, "write_mbps": 500,
-  "async": {"max_prefetch_tokens": 131072}}'
+  "min_free_gb": 100, "write_mbps": 1500,
+  "async": {
+    "max_prefetch_tokens": 131072, "max_keys_per_operation": 2048,
+    "max_host_blocks": 4096, "max_operations": 128,
+    "queue_high_operations": 96, "queue_low_operations": 48,
+    "queue_high_bytes": 4294967296, "queue_low_bytes": 2147483648,
+    "operation_high_age_ms": 10000, "operation_low_age_ms": 5000,
+    "wait_timeout_ms": 8000, "ready_timeout_ms": 5000}}'
 ```
+
+The `async` values matter here. The defaults suit prefixes of a few thousand
+tokens: they drop part of a long prompt's writes when the queue passes its
+watermarks, and stop its lookup at 256 keys, so a restarted server recomputes
+the whole prompt. `max_host_blocks` must fit the Host pool; lower it for a small
+`--kvstore-size`.
 
 All four settings are required and apply per rank:
 
