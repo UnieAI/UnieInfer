@@ -92,6 +92,16 @@ of 13,160 tokens took 4.9 s to its first token when nothing was cached and 0.8 s
 as the first long prompt after a restart; one of 24,160 tokens took 1.0 s after
 the restart.
 
+Host and device share one memory on the GB10, so a large Host tier mostly holds a
+second copy of what the device cache has. With the directory in place,
+`--kvstore-size 6` instead of 20 left 11 GB more memory available, and prompts
+still came back from the directory after a restart: 60,160 tokens in 3.3 s
+(24.6 s uncached), and four of 13,160 tokens at once in 0.7 to 1.6 s.
+
+A step stays about as fast as a conversation grows: 86 ms at 13,000 tokens and
+93 ms at 104,000. Reading 13,000 new tokens goes from 4.6 s to 7.7 s over the same
+range, because new tokens still attend to the cached ones.
+
 For several users, add
 `--chunked-prefill-size 4096 --prefill-decode-min-interval 3 --prefill-scheduling-policy short-prefill-first`,
 which lets running answers continue while long prompts are read.
