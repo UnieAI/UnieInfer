@@ -123,6 +123,34 @@ Looped checkpoints do not support layerwise PD cache transfer or
 sequence-parallel prefill. A PD prefill server must pass
 `--disaggregation-layerwise-interval 0`.
 
+## Serve Inkling 2 Mini on a GB10
+
+One GB10 serves the same checkpoint, without expert or tensor parallelism:
+
+```bash
+ts serve thinkingmachines/Inkling-2-Mini \
+  --max-model-len 131072 \
+  --max-num-seqs 8 \
+  --max-total-tokens 262144 \
+  --chunked-prefill-size 4096 \
+  --prefill-decode-min-interval 3 \
+  --prefill-scheduling-policy short-prefill-first \
+  --speculative-algorithm DSPARK \
+  --speculative-num-draft-tokens 4 \
+  --disable-prefill-graph \
+  --kvstore-size 8
+```
+
+- `--speculative-num-draft-tokens 4`: every verified token routes to its own
+  experts, and a step's time on this machine is mostly the weights it reads. On
+  12 stored assistant turns, one request decoded 32 tokens/s with the
+  checkpoint's block of 8, 37 with 5, 40 with 4 and 42 with 3. Four keeps more
+  of the draft on code.
+- `--kvstore-size 8`: the device and the host share one memory, and the default
+  Host tier takes 32 GB of it.
+
+A prompt of 13,022 tokens reaches its first token in 3.8 to 4.4 s.
+
 ## Verify server readiness
 
 After startup, `ts serve` prints a `ts serve ready` message with the gateway
