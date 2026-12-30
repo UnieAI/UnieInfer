@@ -1,9 +1,10 @@
 # Asynchronous global L3 cache
 
 L3 extends the existing Device → Host cache hierarchy with shared Mooncake
-objects. The scheduler prepares Host data before ordinary Device admission.
+objects or files of a local directory (`file`, `ts-l3`'s `FileStore`). The
+scheduler prepares Host data before ordinary Device admission.
 All requests still use the same matcher, admission planner, H2D operations, and
-forward path. Selecting `--kvstore-storage-backend mooncake` selects this
+forward path. Selecting a `--kvstore-storage-backend` selects this
 asynchronous implementation; there is no second synchronous scheduling mode.
 
 ## Ownership

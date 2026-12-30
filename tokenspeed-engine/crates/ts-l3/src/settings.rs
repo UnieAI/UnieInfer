@@ -28,6 +28,7 @@ use ts_mooncake::store::StoreSetup;
 
 use crate::{
     executor::{monotonic_clock, Executor, ExecutorConfig, Namespace},
+    file::{FileStore, FileStoreError, FileStoreSettings},
     layout::HostLayout,
     mooncake::MooncakeStore,
     store::{process_memory_store, HostBuffer, Store},
@@ -46,6 +47,19 @@ pub enum StoreSettings {
         /// How the client connects.
         setup: StoreSetup,
     },
+    /// A local directory that keeps its objects across restarts.
+    File(FileStoreSettings),
+}
+
+/// A store that did not start.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    /// The Mooncake client.
+    #[error(transparent)]
+    Mooncake(#[from] ts_mooncake::Error),
+    /// The local directory.
+    #[error(transparent)]
+    File(#[from] FileStoreError),
 }
 
 /// One rank's L3 tier.
@@ -67,12 +81,13 @@ pub struct Settings {
 
 impl Settings {
     /// Connect the store and start the workers.
-    pub fn start(&self) -> Result<Executor, ts_mooncake::Error> {
+    pub fn start(&self) -> Result<Executor, StartError> {
         let store: Box<dyn Store> = match &self.store {
             StoreSettings::Memory => Box::new(process_memory_store()),
             StoreSettings::Mooncake { library, setup } => {
                 Box::new(MooncakeStore::connect(library, setup, self.host)?)
             }
+            StoreSettings::File(settings) => Box::new(FileStore::open(settings.clone())?),
         };
         Ok(Executor::start(
             store,
@@ -158,6 +173,15 @@ impl Settings {
                         tenant_id: mooncake.getattr("tenant_id")?.extract()?,
                     },
                 }
+            }
+            "file" => {
+                let file = settings.getattr("file")?;
+                StoreSettings::File(FileStoreSettings {
+                    directory: PathBuf::from(file.getattr("directory")?.extract::<String>()?),
+                    capacity_bytes: file.getattr("capacity_bytes")?.extract()?,
+                    min_free_bytes: file.getattr("min_free_bytes")?.extract()?,
+                    write_bytes_per_second: file.getattr("write_bytes_per_second")?.extract()?,
+                })
             }
             other => {
                 return Err(pyo3::exceptions::PyValueError::new_err(format!(

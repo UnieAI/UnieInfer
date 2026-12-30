@@ -16,12 +16,17 @@ python = ["dep:pyo3"]
 name = "ts_l3"
 
 [dependencies]
+crc32fast = "1.5"
+libc = "0.2"
 pyo3 = { version = "0.30", optional = true }
 sha2 = "0.10"
 thiserror.workspace = true
 tracing = "0.1"
 ts-metrics = { package = "tokenspeed-metrics", version = "0.1.0", path = "../ts-metrics" }
 ts-mooncake = { package = "tokenspeed-mooncake", version = "0.1.0", path = "../ts-mooncake" }
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

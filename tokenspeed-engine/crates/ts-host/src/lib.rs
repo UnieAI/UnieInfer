@@ -120,7 +120,7 @@ enum HostError {
     #[error(transparent)]
     KvEvents(#[from] ts_control::kv_events::KvEventsError),
     #[error("the L3 store: {0}")]
-    Storage(#[from] ts_mooncake::Error),
+    Storage(#[from] ts_l3::StartError),
     #[error("the Disk tier: {0}")]
     Disk(#[from] ts_control::disk::DiskError),
     #[error(transparent)]
