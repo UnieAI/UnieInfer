@@ -69,6 +69,7 @@ from tokenspeed.runtime.layers.quantization import (
     ModelOptMixedConfig,
     Mxfp4Config,
     Nvfp4Config,
+    Nvfp4W4A16Config,
     W8A8Fp8Config,
 )
 from tokenspeed.runtime.layers.quantization.base_config import (
@@ -174,6 +175,8 @@ class LinearBase(torch.nn.Module):
             # For NVFP4, excluded layers use unquantized (bf16)
             if should_exclude_quant_module(prefix, quant_config.exclude_modules):
                 self.quant_method = UnquantizedLinearMethod()
+            elif isinstance(quant_config, Nvfp4W4A16Config):
+                self.quant_method = quant_config.get_quant_method()
             else:
                 self.quant_method = Nvfp4LinearMethod(quant_config)
         elif isinstance(quant_config, Mxfp4Config):

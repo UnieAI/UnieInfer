@@ -54,3 +54,28 @@ On the GB10 the device and the host share one memory. Set `--max-total-tokens`
 and `--kvstore-size` explicitly, and leave room for everything else the machine
 runs. With these values one GB10 decodes about 16 tokens/s for one request and
 15 tokens/s for each of four, and reads a prompt of 6,671 tokens in 2.5 s.
+
+## Add the DFlash2 draft
+
+The draft `Muse-Glimmer-1.5-30B-NVFP4-assistant` proposes blocks of 16 tokens and
+borrows the target's embedding and head. Add these flags to the NVFP4 command:
+
+```bash
+  --speculative-algorithm DFLASH \
+  --speculative-draft-model-path /path/to/Muse-Glimmer-1.5-30B-NVFP4-assistant
+```
+
+The draft keeps its own KV cache, about 20 KB per token of
+`--max-total-tokens`. That is more than the target's 13 KB: 400,000 tokens take
+12.6 GiB for both, 1,060,000 take 33.4 GiB.
+
+Speed depends on how many proposed tokens the target accepts. On one GB10, with
+greedy decoding of 128 to 256 tokens:
+
+| Requests | Prompt tokens | Without the draft (tokens/s each) | With the draft (tokens/s each) |
+| --- | --- | --- | --- |
+| 1 | 271 | 16 | 56-81 |
+| 1 | 6,671 | 15.7 | 24-55 |
+| 4 | 6,671 | 14.9 | 20-45 |
+
+The draft does not shorten the time to the first token.

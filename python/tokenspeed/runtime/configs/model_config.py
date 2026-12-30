@@ -1266,6 +1266,7 @@ class ModelConfig:
         optimized_quantization_methods = [
             "fp8",
             "nvfp4",
+            "nvfp4_w4a16",
             "mxfp4",
             "modelopt_mixed",
             "compressed_tensors",

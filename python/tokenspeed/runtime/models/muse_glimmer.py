@@ -436,6 +436,7 @@ class MuseGlimmerForConditionalGeneration(BaseCausalLM):
 
     model_cls = MuseGlimmerModel
     logits_processor_cls = MuseGlimmerLogitsProcessor
+    supports_aux_capture = True
     quant_module_name_replacements = (
         ("model.language_model.", "model."),
         (_VISION_PREFIX, "vision_"),

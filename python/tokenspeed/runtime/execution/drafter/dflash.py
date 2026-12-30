@@ -1297,7 +1297,7 @@ class DFlash(BaseDrafter):
                 for layer in layers
             ]
             if self.device.type == "npu":
-                ws_dtype = self.draft_model_runner.model.fc.weight.dtype
+                ws_dtype = self.draft_model_runner.model.context_dtype
                 if not _npu_dflash_ops.supports_dflash_kv_scatter_npu(
                     kv_dtype=ws_dtype,
                     cache_dtype=k_buffers[0].dtype,
@@ -1337,7 +1337,7 @@ class DFlash(BaseDrafter):
             self._fused_kv_enabled = True
 
             max_total_ctx = self.input_buffers.max_bs * self.spec_num_tokens
-            ws_dtype = self.draft_model_runner.model.fc.weight.dtype
+            ws_dtype = self.draft_model_runner.model.context_dtype
             self._fused_kv_proj_workspace = torch.empty(
                 (max_total_ctx, n_layers * self._fused_kv_layer_out_dim),
                 dtype=ws_dtype,
@@ -1389,7 +1389,7 @@ class DFlash(BaseDrafter):
         if int(rotary.cos_sin_cache.shape[-1]) != rope_dim:
             return decline("the RoPE table does not cover the whole latent tail")
 
-        ws_dtype = self.draft_model_runner.model.fc.weight.dtype
+        ws_dtype = self.draft_model_runner.model.context_dtype
         eps_values, latent_buffers = [], []
         for layer in layers:
             attn = layer.self_attn

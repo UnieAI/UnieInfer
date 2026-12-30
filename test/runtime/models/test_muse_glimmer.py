@@ -218,11 +218,13 @@ def reference_logits(
     weights: dict[str, torch.Tensor],
     ids: torch.Tensor,
     encoder_rows: torch.Tensor | None = None,
+    layer_outputs: list[torch.Tensor] | None = None,
 ) -> torch.Tensor:
     """FP32 logits of every position, computed on CPU without a cache.
 
     BF16 rounds the rows where the checkpoint's modules hand them over.
     ``encoder_rows`` take the places of the image and video placeholders.
+    ``layer_outputs`` collects the rows each decoder layer hands on.
     """
     t = raw["text_config"]
     heads, kv_heads, dim = (
@@ -286,6 +288,8 @@ def reference_logits(
             "post_feedforward_layernorm",
             t["post_norm_eps"],
         )
+        if layer_outputs is not None:
+            layer_outputs.append(x)
     x = rms(x, weights["model.language_model.norm.weight"].float(), t["rms_norm_eps"])
     logits = x.float() @ weights["lm_head.weight"].float().T * t["output_multiplier"]
     cap = t["final_logit_softcapping"]
@@ -562,6 +566,33 @@ def test_supplied_embeddings_pass_the_embedding_norm(cached, weights, ids):
     looked_up = weights["model.language_model.embed_tokens.weight"][ids[:length]]
     got = cached.forward(ids, 0, length, input_embeds=looked_up.cuda())
     assert torch.equal(got, cached.forward(ids, 0, length))
+
+
+@requires_gpu
+def test_a_draft_receives_the_layer_outputs_it_names(cached, raw, weights, ids):
+    length = WINDOW + 5
+    outputs: list[torch.Tensor] = []
+    reference_logits(raw, weights, ids[:length], layer_outputs=outputs)
+    # The last layer's output enters no layer, so it is captured another way.
+    named = [0, len(outputs) - 1]
+    taps: list[torch.Tensor] = []
+    decoder = cached.model.model
+    hook = decoder.register_forward_hook(lambda _, args, out: taps.extend(out[1]))
+    try:
+        cached.model.set_dflash_layers_to_capture(named)
+        cached.forward(ids, 0, length)
+    finally:
+        hook.remove()
+        decoder.layers_to_capture = []
+        cached.model.capture_aux_hidden_states = False
+    assert len(taps) == len(named)
+    for layer, tap in zip(named, taps):
+        want = outputs[layer].float()
+        error = (tap.float().cpu() - want).norm() / want.norm()
+        # The neighbouring layers' outputs must not pass for this one.
+        others = [o.float() for i, o in enumerate(outputs) if i != layer]
+        nearest = min(((o - want).norm() / want.norm()).item() for o in others)
+        assert error < 0.05 < nearest, (layer, error.item(), nearest)
 
 
 @requires_nvfp4

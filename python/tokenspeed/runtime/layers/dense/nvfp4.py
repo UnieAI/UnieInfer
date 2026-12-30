@@ -291,7 +291,13 @@ class Nvfp4W4A16LinearMethod(QuantizeMethodBase):
                 "NVFP4 W4A16 does not support interleaved linear/gate weights"
             )
 
-        alpha = layer.weight_scale_2.max().to(torch.float32)
+        tensor_scales = layer.weight_scale_2
+        if not torch.all(tensor_scales == tensor_scales[0]):
+            raise ValueError(
+                "NVFP4 projections fused into one GEMM must share weight_scale_2, "
+                f"got {tensor_scales.tolist()}"
+            )
+        alpha = tensor_scales[0].to(torch.float32)
         weight, weight_scale, alpha = kernel_prepare_nvfp4_a16_weights(
             layer.weight,
             swizzle_blockscale_2d(layer.weight_scale),
