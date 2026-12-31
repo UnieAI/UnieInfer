@@ -496,7 +496,7 @@ class DFlash2DraftModel(DFlashDraftModel):
             quant_config=quant_config,
             prefix=prefix,
         )
-        dtype = self.fc.weight.dtype
+        dtype = self.context_dtype
         self.quant_config = quant_config
         # The target head shard's weight-only FP8 copy (weight, scale) for the
         # candidate GEMM, made in configure_target under fp8_weight_only.

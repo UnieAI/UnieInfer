@@ -65,6 +65,7 @@ from tokenspeed.runtime.layers.paged_attention import (
     hf_sliding_window_to_window_left,
 )
 from tokenspeed.runtime.layers.quantization.base_config import QuantizationConfig
+from tokenspeed.runtime.layers.quantization.nvfp4 import Nvfp4W4A16Config
 from tokenspeed.runtime.layers.rotary_embedding import (
     Phi3LongRoPEScaledRotaryEmbedding,
     RopeScaling,
@@ -590,6 +591,9 @@ class DFlashDraftModel(nn.Module, TargetCaptureConfigurator):
             int(config.hidden_size),
             bias=False,
             gather_output=False,
+            quant_config=(
+                quant_config if isinstance(quant_config, Nvfp4W4A16Config) else None
+            ),
             prefix=add_prefix("fc", prefix),
             tp_rank=mapping.attn.tp_rank,
             tp_size=mapping.attn.tp_size,
@@ -655,7 +659,8 @@ class DFlashDraftModel(nn.Module, TargetCaptureConfigurator):
 
     @property
     def context_dtype(self) -> torch.dtype:
-        return self.fc.weight.dtype
+        # Not fc's: its weight may be stored quantized.
+        return self.hidden_norm.weight.dtype
 
     def write_context_kv(
         self,
@@ -834,7 +839,9 @@ class DFlashDraftModel(nn.Module, TargetCaptureConfigurator):
         if input_embeds is None:
             if not ctx.forward_mode.is_idle():
                 raise ValueError("DFlashDraftModel requires input_embeds.")
-            hidden_states = self.fc.weight.new_empty((0, int(self.config.hidden_size)))
+            hidden_states = self.hidden_norm.weight.new_empty(
+                (0, int(self.config.hidden_size))
+            )
             residual = None
         else:
             # The shared target embedding can be FP32 (Ergo) while the draft

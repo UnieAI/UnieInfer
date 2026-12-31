@@ -63,6 +63,7 @@ from tokenspeed.runtime.layers.quantization.inkling2 import (
 )
 from tokenspeed.runtime.layers.quantization.modelopt_mixed import normalize_quant_algo
 from tokenspeed.runtime.utils import get_colorful_logger
+from tokenspeed.runtime.utils.common import is_integrated_cuda_device
 
 logger = get_colorful_logger(__name__)
 
@@ -734,6 +735,21 @@ def _madvise_sequential(tensors: Iterable[torch.Tensor]) -> None:
             )
 
 
+def _fault_in(tensors: Iterable[torch.Tensor]) -> None:
+    """Fault in file-backed CPU tensors by reading one byte of every page.
+
+    On an integrated GPU a device copy straight from a file mapping takes its
+    page faults in the driver, which is tens of times slower than taking them
+    on the CPU first.
+    """
+    for tensor in tensors:
+        if tensor.numel() == 0:
+            continue
+        data = tensor.reshape(-1).view(torch.uint8)
+        data[:: mmap.PAGESIZE].sum()
+        data[-1:].sum()
+
+
 def safetensors_weights_iterator(
     hf_weights_files: list[str],
     is_all_weights_sharded: bool = False,
@@ -764,6 +780,9 @@ def safetensors_weights_iterator(
     enable_tqdm = (
         not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0
     )
+    fault_in = torch.cuda.is_available() and is_integrated_cuda_device(
+        torch.cuda.current_device()
+    )
     prefetcher = None
     if prefetch:
         prefetcher = CheckpointPrefetcher(
@@ -786,6 +805,8 @@ def safetensors_weights_iterator(
             if prefetcher is not None:
                 prefetcher.wait_file(file_idx)
             result = safetensors.torch.load_file(st_file, device="cpu")
+            if fault_in:
+                _fault_in(result.values())
             if prefetcher is not None:
                 _madvise_sequential(result.values())
             yield from result.items()

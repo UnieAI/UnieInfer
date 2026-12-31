@@ -33,6 +33,7 @@ from tokenspeed_kernel.ops.moe._triton.common import _route_expert, _routing_blo
 from tokenspeed_kernel.platform import (
     ArchVersion,
     CapabilityRequirement,
+    current_platform,
     pdl_enabled,
 )
 from tokenspeed_kernel.registry import Priority, register_kernel
@@ -1109,7 +1110,9 @@ def _scaled_tile_config(
     if not nvfp4:
         return (16 if decode else 64, 128, 256, 8 if decode else 4, 3, 2, False)
     if k >= 4096:
-        return (16 if decode else 64, 128, 512, 4, 3, 2, True)
+        # Three stages buffer 108 KiB, more than an SM121 block may hold.
+        stages = 3 if current_platform().max_shared_memory_per_sm >= 112 * 1024 else 2
+        return (16 if decode else 64, 128, 512, 4, stages, 2, True)
     return (32 if decode else 64, 128, 256, 4, 4, 3 if decode else 2, True)
 
 
@@ -1667,6 +1670,21 @@ def triton_block_scaled_moe_routes(
     )
 
 
+@register_kernel(
+    "moe",
+    "block_scaled_routes",
+    name="triton_sm121_scaled_dot_block_scaled_moe_routes",
+    solution="triton",
+    # The K-packed FP4xFP4 and FP8xFP8 products lower to mma.sync there.
+    capability=CapabilityRequirement(
+        vendors=frozenset({"nvidia"}),
+        min_arch_version=ArchVersion(12, 1),
+        max_arch_version=ArchVersion(12, 1),
+    ),
+    signatures=frozenset({format_signature(x=dense_tensor_format(torch.bfloat16))}),
+    traits=_ROUTE_TRAITS,
+    priority=Priority.PERFORMANT,
+)
 @register_kernel(
     "moe",
     "block_scaled_routes",

@@ -38,8 +38,8 @@ zmq`` or Dynamo binds the msgpack ZMQ sockets and this engine dials in at
 ``tcp://127.0.0.1:30500``).
 
 Model-family defaults (``_args_with_default_model_parsers``) pick the
-reasoning and tool-call parsers from the model. Muse Spark Open and Ergo also
-get the gateway's Symphony parser (``--parser symphony``) and the engine's xgrammar
+reasoning and tool-call parsers from the model. Muse Spark Open, Muse Glimmer
+and Ergo also get the gateway's Symphony parser (``--parser symphony``) and the engine's xgrammar
 backend (``--grammar-backend xgrammar``), so forced tool calls and JSON answers
 work out of the box; an explicit flag always wins, and the xgrammar default
 steps aside when the engine argv selects tree drafting, which rejects every
@@ -562,6 +562,17 @@ def _is_muse_spark_model(model_id: str | None) -> bool:
     )
 
 
+def _is_muse_glimmer_model(model_id: str | None) -> bool:
+    if not model_id:
+        return False
+    if "muse-glimmer" in model_id.lower().replace("_", "-"):
+        return True
+    config = _load_model_config(model_id)
+    return config.get("model_type") == "muse_glimmer" or (
+        "MuseGlimmerForConditionalGeneration" in (config.get("architectures") or [])
+    )
+
+
 def _is_ergo_model(model_id: str | None) -> bool:
     if not model_id:
         return False
@@ -607,7 +618,8 @@ def _args_with_default_model_parsers(
     also keep smg off the checkpoint's ``response_template``, whose repeated
     text fields smg does not compile.
 
-    Muse Spark Open and Ergo select a named Symphony table. The gateway gets
+    Muse Spark Open, Muse Glimmer and Ergo select a named Symphony table; both
+    Muse families write the same messages and share one. The gateway gets
     ``--parser symphony``. Symphony constrains forced tool calls and JSON answers
     with xgrammar structural tags, which the engine's default grammar backend
     (``none``) rejects, so the engine gets ``--grammar-backend xgrammar``. As
@@ -625,7 +637,7 @@ def _args_with_default_model_parsers(
 
     if _is_ergo_model(model_id):
         symphony_table = "ergo"
-    elif _is_muse_spark_model(model_id):
+    elif _is_muse_spark_model(model_id) or _is_muse_glimmer_model(model_id):
         symphony_table = "muse"
     else:
         symphony_table = None

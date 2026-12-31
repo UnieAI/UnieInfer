@@ -33,6 +33,9 @@ logger = logging.getLogger(__name__)
 class Nvfp4Config(QuantizationConfig):
     """Config class for NVFP4 quantization (ModelOpt-produced checkpoints)."""
 
+    # The checkpoint's ``quant_algo``.
+    QUANT_ALGO = "NVFP4"
+
     def __init__(
         self,
         kv_cache_quant_algo: str | None = None,
@@ -85,8 +88,10 @@ class Nvfp4Config(QuantizationConfig):
                     "Cannot find quant_algo in the model quantization config."
                 )
 
-        if quant_method != "NVFP4":
-            raise ValueError(f"Nvfp4Config only supports NVFP4, got {quant_method}")
+        if quant_method != cls.QUANT_ALGO:
+            raise ValueError(
+                f"{cls.__name__} only supports {cls.QUANT_ALGO}, got {quant_method}"
+            )
 
         return cls(
             kv_cache_quant_algo=kv_cache_quant_algo,
@@ -104,6 +109,8 @@ class Nvfp4Config(QuantizationConfig):
                 q = hf_quant_cfg.get("quantization", {})
                 if isinstance(q, dict):
                     quant_algo = q.get("quant_algo", "")
+        if quant_algo.upper() == Nvfp4W4A16Config.QUANT_ALGO:
+            return Nvfp4W4A16Config.get_name()
         if "NVFP4" in quant_algo.upper() or "FP4" in quant_algo.upper():
             return "nvfp4"
         # Fallback: user requested nvfp4 and the checkpoint was produced by ModelOpt.
@@ -116,7 +123,19 @@ class Nvfp4Config(QuantizationConfig):
 
 
 class Nvfp4W4A16Config(Nvfp4Config):
-    """Per-layer config for weight-only ModelOpt NVFP4 projections."""
+    """NVFP4 weights under BF16 activations (ModelOpt ``W4A16_NVFP4``), for a
+    whole checkpoint or the projections a mixed-precision one gives it."""
+
+    QUANT_ALGO = "W4A16_NVFP4"
+
+    @classmethod
+    def get_name(cls) -> str:
+        return "nvfp4_w4a16"
+
+    @classmethod
+    def override_quantization_method(cls, hf_quant_cfg, user_quant) -> str | None:
+        """None: ``Nvfp4Config`` tells both algorithms apart."""
+        return None
 
     def get_quant_method(self):
         from tokenspeed.runtime.layers.dense import Nvfp4W4A16LinearMethod

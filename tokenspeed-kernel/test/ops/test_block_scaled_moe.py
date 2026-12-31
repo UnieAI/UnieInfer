@@ -64,7 +64,8 @@ def _weights(fmt, experts, rows, width, device):
 def _scaled_dot_available():
     if not torch.cuda.is_available():
         return False
-    return (10, 0) <= torch.cuda.get_device_capability() <= (10, 3)
+    capability = torch.cuda.get_device_capability()
+    return (10, 0) <= capability <= (10, 3) or capability == (12, 1)
 
 
 def _routes_impl(impl):

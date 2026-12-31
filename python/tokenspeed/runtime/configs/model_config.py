@@ -1266,6 +1266,7 @@ class ModelConfig:
         optimized_quantization_methods = [
             "fp8",
             "nvfp4",
+            "nvfp4_w4a16",
             "mxfp4",
             "modelopt_mixed",
             "compressed_tensors",
@@ -1452,6 +1453,7 @@ def is_multimodal_model(model_architectures: list[str] | None):
         "Inkling2LoopForConditionalGeneration",
         "MiniMaxM3SparseForConditionalGeneration",
         "NemotronH_Nano_Omni_Reasoning_V3",
+        "MuseGlimmerForConditionalGeneration",
         "MuseSparkForConditionalGeneration",
         "NemotronH_Omni_Reasoning_V3",
     }

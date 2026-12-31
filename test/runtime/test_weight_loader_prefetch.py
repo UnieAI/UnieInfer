@@ -8,6 +8,8 @@ from collections import Counter
 from unittest import mock
 
 import pytest
+import torch
+from safetensors.torch import save_file
 
 # CI Registration (parsed via AST, runtime no-op)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -333,6 +335,37 @@ class TestWeightLoaderPrefetch:
                             iterator.close()
                     assert (prefetcher._files_read) == (1)
                     assert all(not thread.is_alive() for thread in prefetcher._threads)
+
+    def test_integrated_gpu_reads_mapped_pages_before_yielding(self, tmp_path):
+        tensors = {
+            "weight": torch.arange(5000, dtype=torch.float32).reshape(50, 100),
+            "codes": torch.arange(10000, dtype=torch.uint8),
+            "scalar": torch.tensor(3.5),
+            "empty": torch.empty(0, 4),
+        }
+        path = str(tmp_path / "model.safetensors")
+        save_file(tensors, path)
+
+        with (
+            mock.patch.object(weight_utils.torch.cuda, "is_available", lambda: True),
+            mock.patch.object(weight_utils.torch.cuda, "current_device", lambda: 0),
+            mock.patch.object(
+                weight_utils, "is_integrated_cuda_device", lambda gpu_id: True
+            ),
+            mock.patch.object(
+                weight_utils, "_fault_in", wraps=weight_utils._fault_in
+            ) as fault_in,
+        ):
+            loaded = dict(
+                weight_utils.safetensors_weights_iterator(
+                    [path], local_rank=0, local_world_size=1
+                )
+            )
+
+        fault_in.assert_called_once()
+        assert loaded.keys() == tensors.keys()
+        for name, tensor in tensors.items():
+            assert torch.equal(loaded[name], tensor)
 
     def test_read_failure_unblocks_consumer(self):
         with tempfile.TemporaryDirectory() as tmpdir:

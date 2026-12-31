@@ -33,7 +33,10 @@ from tokenspeed.runtime.layers.quantization.inkling2 import Inkling2QuantConfig
 from tokenspeed.runtime.layers.quantization.modelopt_mixed import ModelOptMixedConfig
 from tokenspeed.runtime.layers.quantization.mxfp4 import Mxfp4Config
 from tokenspeed.runtime.layers.quantization.mxfp8_nvfp4 import Mxfp8Nvfp4Config
-from tokenspeed.runtime.layers.quantization.nvfp4 import Nvfp4Config
+from tokenspeed.runtime.layers.quantization.nvfp4 import (
+    Nvfp4Config,
+    Nvfp4W4A16Config,
+)
 from tokenspeed.runtime.layers.quantization.w8a8_fp8 import W8A8Fp8Config
 from tokenspeed.runtime.layers.quantization.w8a16_fp8_block import W8A16Fp8BlockConfig
 
@@ -46,6 +49,7 @@ BASE_QUANTIZATION_METHODS: dict[str, type[QuantizationConfig]] = {
     "w8a8_fp8": W8A8Fp8Config,
     "compressed-tensors": CompressedTensorsConfig,
     "nvfp4": Nvfp4Config,
+    "nvfp4_w4a16": Nvfp4W4A16Config,
     "mxfp4": Mxfp4Config,
     "modelopt_mixed": ModelOptMixedConfig,
     "inkling2": Inkling2QuantConfig,

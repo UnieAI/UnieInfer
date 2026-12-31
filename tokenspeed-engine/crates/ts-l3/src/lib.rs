@@ -25,11 +25,12 @@
 //! control plane agrees on their outcomes across the replica
 //! (`ts-control`'s `l3`); this crate runs the operations on this rank:
 //! bounded queues, worker threads, the backend's health, and the stores —
-//! the Mooncake store client, and an in-memory one for tests. Workers read
+//! the Mooncake store client, a local directory, and memory for tests. Workers read
 //! and write the Host pool the data plane allocated, by address; no thread
 //! here takes the GIL, calls the scheduler or touches the GPU.
 
 pub mod executor;
+pub mod file;
 pub mod keys;
 pub mod layout;
 pub mod mooncake;
@@ -40,6 +41,7 @@ pub use executor::{
     monotonic_clock, Clock, Executor, ExecutorConfig, ExecutorError, Namespace, Operation,
     StorageCompletion, StorageKey, StoragePoll, StoragePressure,
 };
+pub use file::{FileStore, FileStoreError, FileStoreSettings};
 pub use layout::{GroupLayout, HostLayout, LayoutError, Range};
-pub use settings::{Settings, StoreSettings};
+pub use settings::{Settings, StartError, StoreSettings};
 pub use store::{process_memory_store, HostBuffer, IoResult, MemoryStore, Store, StoreError};

@@ -1,8 +1,10 @@
 # KV cache tiers
 
-Use this reference to configure prefix reuse across Host L2, Mooncake Store L3, a shared L2 pool, peer replicas, and local Disk. The following sections describe allocation, consistency, and failure behavior for each tier.
+Use this reference to configure prefix reuse across Host L2, L3 storage (Mooncake Store or a local directory), a shared L2 pool, peer replicas, and local Disk. The following sections describe allocation, consistency, and failure behavior for each tier.
 
-## Host L2 and Mooncake Store L3
+<a id="host-l2-and-mooncake-store-l3"></a>
+
+## Host L2 and L3 storage
 
 Host KVStore (`--kvstore-ratio` / `--kvstore-size`) is a compact pinned
 buffer under GPU cache (flat KV). `--kvstore-storage-backend mooncake`
@@ -249,6 +251,54 @@ explicitly. Without JSON connection settings, the client reads
 settings. `global_segment_size` defaults to 4 GiB, so explicitly set `0` for
 clients that must not mount storage. The default tenant is `default`.
 
+### A local directory that outlives the process
+
+`--kvstore-storage-backend file` keeps L3 objects in a directory of the node
+instead of a store service, so a restarted server resumes the conversations
+the previous one cached. It needs no other process:
+
+```bash
+--kvstore-size 8 --kvstore-storage-backend file \
+--kvstore-storage-backend-extra-config '{
+  "path": "/nvme/tokenspeed-l3", "capacity_gb": 200,
+  "min_free_gb": 100, "write_mbps": 1500,
+  "async": {
+    "max_prefetch_tokens": 131072, "max_keys_per_operation": 2048,
+    "max_host_blocks": 4096, "max_operations": 128,
+    "queue_high_operations": 96, "queue_low_operations": 48,
+    "queue_high_bytes": 4294967296, "queue_low_bytes": 2147483648,
+    "operation_high_age_ms": 10000, "operation_low_age_ms": 5000,
+    "wait_timeout_ms": 8000, "ready_timeout_ms": 5000}}'
+```
+
+The `async` values matter here. The defaults suit prefixes of a few thousand
+tokens: they drop part of a long prompt's writes when the queue passes its
+watermarks, and stop its lookup at 256 keys, so a restarted server recomputes
+the whole prompt. `max_host_blocks` must fit the Host pool; lower it for a small
+`--kvstore-size`.
+
+All four settings are required and apply per rank:
+
+| Setting | Meaning |
+| --- | --- |
+| `path` | An absolute directory. Each rank uses `path/rank<global rank>` and refuses to start while another process uses it. In a container, mount it from the host. |
+| `capacity_gb` | The most the rank's objects take. A write first removes the objects used least recently. |
+| `min_free_gb` | What writes leave free on the filesystem, whoever else fills it. When removing every object cannot reach it, writes stop and reads continue. |
+| `write_mbps` | The write budget, which bounds the drive's wear. Writes past the pressure watermarks that follow are dropped, not queued. |
+
+Each packed Host block is one file. It is flushed before it appears under its
+name, and a read reports success only after the CRC-32 of its key and bytes
+matches; a damaged or truncated file is deleted and its tokens are computed
+again. Files of another checkpoint, dtype or layout belong to another
+namespace: they never match, and age out of the shared capacity. Files hold KV
+computed from prompts, readable by the server's user only; protect the
+directory as you protect the prompts. `/flush_cache` deletes the namespace's
+files.
+
+The [Disk tier](#local-disk-tier) extends Host L2 below `write_back` and forgets its
+contents with the process. The two exclude each other: choose `file` to
+survive restarts, the Disk tier for the least write traffic within one run.
+
 ### Asynchronous preparation before admission
 
 Queries and GETs hold no Device pages or request-pool slots. Once a GET has
@@ -353,7 +403,7 @@ D2H/PUT/GET/H2D round trips. See the
 [validation scope](../design/async-l3-cache.md#initial-scope-and-validation)
 for native Mooncake test requirements.
 
-Mooncake Store is the offload backend. PD KV transfer still uses the
+Mooncake Store is the offload backend shared between nodes. PD KV transfer still uses the
 separate Mooncake TransferEngine (`--disaggregation-transfer-backend`).
 On a host whose address is IPv6, the PD transfer engine sets `MC_USE_IPV6=1`
 (unless it is already set) so Mooncake's handshake uses IPv6. The Mooncake L3

@@ -105,6 +105,7 @@ export default defineConfig({
           { text: "Kimi K3.1 Pro", link: "/recipes/kimi-k3-1-pro" },
           { text: "MiniMax M3", link: "/recipes/minimax-m3" },
           { text: "MiniMax M3.1", link: "/recipes/minimax-m3-1" },
+          { text: "Muse Glimmer 1.5", link: "/recipes/muse-glimmer" },
           { text: "Muse Spark Open", link: "/recipes/muse-spark-open" },
           {
             text: "Nemotron-3 Super",

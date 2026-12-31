@@ -21,8 +21,11 @@
 from __future__ import annotations
 
 import math
+from collections import deque
+from collections.abc import Sequence
 from functools import wraps
 from inspect import signature
+from itertools import accumulate
 
 import torch
 from tokenspeed_kernel.ops.tuning import untuned
@@ -175,6 +178,8 @@ if platform.is_nvidia and platform.is_hopper_plus:
         solution="flashinfer",
         capability=CapabilityRequirement(
             min_arch_version=ArchVersion(10, 0),
+            # SM12x has no context kernel.
+            max_arch_version=ArchVersion(10, 7),
             vendors=frozenset({"nvidia"}),
         ),
         signatures=_TRTLLM_GEN_SIGNATURES,
@@ -255,6 +260,9 @@ if platform.is_nvidia and platform.is_hopper_plus:
         solution="flashinfer",
         capability=CapabilityRequirement(
             min_arch_version=ArchVersion(10, 0),
+            # On SM121 FlashInfer runs XQA here, 2-3x slower than Triton for one
+            # request.
+            max_arch_version=ArchVersion(10, 7),
             vendors=frozenset({"nvidia"}),
         ),
         signatures=_TRTLLM_GEN_SIGNATURES,
@@ -324,6 +332,157 @@ if platform.is_nvidia and platform.is_hopper_plus:
                 q.device, q.shape[0] // max_seqlen_q, q.shape[1]
             ),
         )
+
+
+if platform.is_sm121:
+
+    class _PagedPrefillPlans:
+        """FlashInfer paged-prefill wrappers, planned once per forward and geometry.
+
+        ``plan`` fills a pinned buffer and copies it to the device
+        asynchronously, so planning a wrapper again before the GPU has run that
+        copy would change an earlier launch. Each geometry therefore cycles
+        through several wrappers, and waits only when all are still queued.
+        """
+
+        _WRAPPERS = 4
+
+        def __init__(self) -> None:
+            self._rings: dict[tuple, deque] = {}
+            self._current: dict[tuple, tuple] = {}
+
+        def get(
+            self,
+            q: torch.Tensor,
+            k_cache: torch.Tensor,
+            page_table: torch.Tensor,
+            cu_seqlens_q_cpu: Sequence[int],
+            cache_seqlens_cpu: Sequence[int],
+            is_causal: bool,
+            window_left: int,
+            softmax_scale: float,
+        ) -> BatchPrefillWithPagedKVCacheWrapper:
+            geometry = (
+                q.device,
+                q.shape[1:],
+                k_cache.shape[1:],
+                is_causal,
+                window_left,
+                softmax_scale,
+            )
+            # A forward passes the same objects to each of its layers and the
+            # next forward passes new ones. Holding them keeps their identity.
+            inputs = (page_table, cu_seqlens_q_cpu, cache_seqlens_cpu)
+            current = self._current.get(geometry)
+            if current is not None and all(
+                a is b for a, b in zip(current[0], inputs, strict=True)
+            ):
+                return current[1]
+
+            ring = self._rings.setdefault(geometry, deque())
+            if len(ring) < self._WRAPPERS:
+                wrapper = BatchPrefillWithPagedKVCacheWrapper(
+                    _paged_prefill_workspace(q.device), "NHD"
+                )
+            else:
+                wrapper, planned = ring.popleft()
+                planned.synchronize()
+            page_size = k_cache.shape[1]
+            pages = [-(-length // page_size) for length in cache_seqlens_cpu]
+            wrapper.plan(
+                torch.tensor(cu_seqlens_q_cpu, dtype=torch.int32),
+                torch.tensor([0, *accumulate(pages)], dtype=torch.int32),
+                torch.cat([row[:n] for row, n in zip(page_table, pages, strict=True)]),
+                torch.tensor(
+                    [(length - 1) % page_size + 1 for length in cache_seqlens_cpu],
+                    dtype=torch.int32,
+                ),
+                q.shape[1],
+                k_cache.shape[2],
+                q.shape[2],
+                page_size,
+                causal=is_causal,
+                window_left=window_left,
+                sm_scale=softmax_scale,
+                q_data_type=q.dtype,
+                kv_data_type=k_cache.dtype,
+            )
+            planned = torch.cuda.Event()
+            planned.record()
+            ring.append((wrapper, planned))
+            self._current[geometry] = (inputs, wrapper)
+            return wrapper
+
+    _paged_prefill_plans = _PagedPrefillPlans()
+    _paged_prefill_workspaces: dict[torch.device, torch.Tensor] = {}
+
+    def _paged_prefill_workspace(device: torch.device) -> torch.Tensor:
+        """The device's float workspace; launches on one stream can share it."""
+        workspace = _paged_prefill_workspaces.get(device)
+        if workspace is None:
+            workspace = torch.empty(256 << 20, dtype=torch.uint8, device=device)
+            _paged_prefill_workspaces[device] = workspace
+        return workspace
+
+    @register_kernel(
+        "attention",
+        "mha_extend_with_kvcache",
+        name="flashinfer_paged_mha_extend_with_kvcache",
+        solution="flashinfer",
+        capability=CapabilityRequirement(
+            min_arch_version=ArchVersion(12, 1),
+            max_arch_version=ArchVersion(12, 1),
+            vendors=frozenset({"nvidia"}),
+        ),
+        signatures=format_signatures(
+            ("q", "k_cache", "v_cache"), "dense", {torch.bfloat16}
+        ),
+        priority=Priority.SPECIALIZED,
+        traits={
+            "host_lengths": frozenset({True}),
+            "is_causal": frozenset({False, True}),
+            "logit_cap": frozenset({False}),
+            "return_lse": frozenset({False}),
+            "sinks": frozenset({False}),
+            "sliding_window": frozenset({False, True}),
+        },
+    )
+    def flashinfer_paged_mha_extend_with_kvcache(
+        q: torch.Tensor,
+        cu_seqlens_q: torch.Tensor,
+        cu_seqlens_kv: torch.Tensor,
+        k_cache: torch.Tensor,
+        v_cache: torch.Tensor,
+        page_table: torch.Tensor,
+        cache_seqlens: torch.Tensor,
+        max_seqlen_q: int,
+        max_seqlen_k: int,
+        *,
+        cu_seqlens_q_cpu: Sequence[int],
+        cache_seqlens_cpu: Sequence[int],
+        is_causal: bool = False,
+        window_left: int = -1,
+        logit_cap: float = 0.0,
+        sinks: torch.Tensor | None = None,
+        return_lse: bool = False,
+        softmax_scale: float | None = None,
+        q_scale: torch.Tensor | None = None,
+        k_scale: torch.Tensor | None = None,
+        v_scale: torch.Tensor | None = None,
+        enable_pdl: bool | None = None,
+    ) -> torch.Tensor:
+        """Paged prefill on the GB10, which has no TRT-LLM context kernel."""
+        wrapper = _paged_prefill_plans.get(
+            q,
+            k_cache,
+            page_table,
+            cu_seqlens_q_cpu,
+            cache_seqlens_cpu,
+            is_causal,
+            window_left,
+            1.0 / math.sqrt(q.shape[-1]) if softmax_scale is None else softmax_scale,
+        )
+        return wrapper.run(q, (k_cache, v_cache))
 
 
 # ------------------------------------------------------------------------------

@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from tokenspeed.runtime.cache.host_storage import host_block_capacity
 from tokenspeed.runtime.cache.l3.config import (
+    FileStoreSettings,
     L3Settings,
     MooncakeStoreSettings,
     parse_extra_config,
@@ -388,7 +389,7 @@ def l3_settings(
     if server_args.kvstore_storage_backend is None:
         return None
     backend = server_args.kvstore_storage_backend.strip().lower()
-    if backend not in ("memory", "mooncake"):
+    if backend not in ("memory", "mooncake", "file"):
         raise ValueError(
             "unsupported KVStore storage backend "
             f"{server_args.kvstore_storage_backend!r}"
@@ -466,6 +467,14 @@ def l3_settings(
                 pp_size=pp_size,
             )
             if backend == "mooncake"
+            else None
+        ),
+        file=(
+            FileStoreSettings.resolve(
+                parse_extra_config(server_args.kvstore_storage_backend_extra_config),
+                global_rank=int(server_args.mapping.rank),
+            )
+            if backend == "file"
             else None
         ),
     )

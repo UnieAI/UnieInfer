@@ -686,9 +686,9 @@ impl<D: EncodeDataPlane, S: EmbeddingSender> EncodeLoop<D, S> {
             tokens += rows;
             items += 1;
         }
-        kept_misses.extend(self.misses.drain(..));
+        kept_misses.append(&mut self.misses);
         self.misses = kept_misses;
-        kept_hits.extend(self.hits.drain(..));
+        kept_hits.append(&mut self.hits);
         self.hits = kept_hits;
         if batch.is_empty() {
             return Ok(false);

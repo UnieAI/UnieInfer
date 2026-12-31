@@ -221,7 +221,7 @@ fn ms(end: f64, start: f64) -> f64 {
 /// (`accept_draft_tokens`): its tokens but the first over its verify rounds.
 pub fn accept_draft_tokens(state: &RequestState) -> Option<f64> {
     (state.spec_verify_ct > 0)
-        .then(|| (state.output_ids.len() as f64 - 1.0) / state.spec_verify_ct as f64)
+        .then_some((state.output_ids.len() as f64 - 1.0) / state.spec_verify_ct as f64)
 }
 
 /// `Req: {rid} Finish! Accept_num_tokens_avg: {avg}`.

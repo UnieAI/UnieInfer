@@ -21,6 +21,7 @@
 import logging
 
 import torch
+from tokenspeed_kernel.ops.activation.cuda import silu_and_mul_fuse_nvfp4_quant
 from tokenspeed_kernel.ops.gemm import (
     has_flashinfer_cute_dsl_nvfp4_a16 as kernel_has_flashinfer_cute_dsl_nvfp4_a16,
 )
@@ -37,6 +38,7 @@ from tokenspeed_kernel.ops.gemm import (
 from tokenspeed_kernel.ops.quantization.flashinfer import fp4_quantize
 from torch.nn.parameter import Parameter
 
+from tokenspeed.runtime.layers.activation import SiluAndMul
 from tokenspeed.runtime.layers.quantization.base_config import QuantizeMethodBase
 
 logger = logging.getLogger(__name__)
@@ -216,6 +218,26 @@ class Nvfp4LinearMethod(QuantizeMethodBase):
         )
         return out.view(x_fp4.size(0), w_n)
 
+    def apply_with_activation(
+        self,
+        layer: torch.nn.Module,
+        x: torch.Tensor,
+        activation: torch.nn.Module,
+        bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """SwiGLU before this linear, computed with its input quantization in
+        one kernel, so the BF16 product is never written to memory."""
+        if (
+            isinstance(activation, SiluAndMul)
+            and activation.swiglu_limit is None
+            and x.ndim == 2
+            and x.dtype == torch.bfloat16
+            and x.stride(-1) == 1
+        ):
+            x = silu_and_mul_fuse_nvfp4_quant(x, layer.input_scale_inv)
+            return self.apply(layer, x, bias)
+        return self.apply(layer, activation(x), bias)
+
 
 class Nvfp4W4A16LinearMethod(QuantizeMethodBase):
     """Linear method for BF16 activations and packed NVFP4 weights."""
@@ -223,7 +245,7 @@ class Nvfp4W4A16LinearMethod(QuantizeMethodBase):
     def __init__(self, quant_config):
         if not kernel_has_flashinfer_cute_dsl_nvfp4_a16():
             raise RuntimeError(
-                "NVFP4 W4A16 requires SM100/SM103 and compatible FlashInfer"
+                "NVFP4 W4A16 requires SM100, SM103 or SM121 and compatible FlashInfer"
             )
         self.quant_config = quant_config
         self.group_size = quant_config.group_size
@@ -291,7 +313,13 @@ class Nvfp4W4A16LinearMethod(QuantizeMethodBase):
                 "NVFP4 W4A16 does not support interleaved linear/gate weights"
             )
 
-        alpha = layer.weight_scale_2.max().to(torch.float32)
+        tensor_scales = layer.weight_scale_2
+        if not torch.all(tensor_scales == tensor_scales[0]):
+            raise ValueError(
+                "NVFP4 projections fused into one GEMM must share weight_scale_2, "
+                f"got {tensor_scales.tolist()}"
+            )
+        alpha = tensor_scales[0].to(torch.float32)
         weight, weight_scale, alpha = kernel_prepare_nvfp4_a16_weights(
             layer.weight,
             swizzle_blockscale_2d(layer.weight_scale),

@@ -472,7 +472,7 @@ def settings(extra):
             deployment_id='clear-budget-bridge', has_draft=False, weight_version='v1',
             host_buffer=host_buffer, host_buffer_bytes=64,
             groups=((1, 8, 1),), lcm_block_bytes=8, num_lcm_blocks=8,
-            owner_rank=0, tp_rank=0, backend='memory', mooncake=None)
+            owner_rank=0, tp_rank=0, backend='memory', mooncake=None, file=None)
     finally:
         if previous is None:
             del sys.modules[name]

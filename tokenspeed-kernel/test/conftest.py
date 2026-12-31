@@ -314,6 +314,34 @@ def b300_platform() -> PlatformInfo:
 
 
 @pytest.fixture
+def gb10_platform() -> PlatformInfo:
+    return PlatformInfo(
+        vendor="nvidia",
+        arch_version=ArchVersion(12, 1),
+        device_name="NVIDIA GB10",
+        device_count=1,
+        total_memory=128 * (1024**3),
+        memory_bandwidth=273.0,
+        sm_count=48,
+        max_threads_per_sm=2048,
+        max_shared_memory_per_sm=262144,
+        sm_features=frozenset(
+            {
+                "tensor_core:f16",
+                "tensor_core:int8",
+                "tensor_core:f8",
+                "tensor_core:f4",
+                "memory:async_copy",
+                "memory:tma",
+                "compute:cluster",
+            }
+        ),
+        runtime_features=frozenset({"runtime:cuda_graph"}),
+        interconnect=InterconnectInfo(topology="nvlink_full"),
+    )
+
+
+@pytest.fixture
 def fresh_registry(monkeypatch: pytest.MonkeyPatch):
     # Isolate tests with an empty singleton while preserving the built-in
     # registry for later integration tests in the same pytest process.

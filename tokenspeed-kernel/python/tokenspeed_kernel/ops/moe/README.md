@@ -38,7 +38,7 @@ Decoded BF16 tiles make NVFP4 products exact; they accumulate in FP32, then
 `(input_amax * weight_amax) * reciprocal_rn(1536 * stored_denominator)`
 applies before the BF16 output store. The loader owns the stored denominator;
 it is not an activation calibration scale or a hardcoded kernel constant. On
-Blackwell (`triton_scaled_dot_block_scaled_moe_routes`, SM100–SM103)
+Blackwell (`triton_scaled_dot_block_scaled_moe_routes`, SM100–SM103 and SM121)
 `tl.dot_scaled` consumes the payloads and scales directly, so only the
 accumulation order inside a tile differs. Every tile shape sums an element's
 K blocks alike, so a token's rows do not depend on the batch.

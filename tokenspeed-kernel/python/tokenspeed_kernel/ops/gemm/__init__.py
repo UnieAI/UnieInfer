@@ -1008,7 +1008,8 @@ def mm(
         N = B.shape[0]
     elif quant == "nvfp4_a16":
         K = A.shape[-1]
-        N = B.shape[0]
+        # SM121's prepared weight is tiled [K / 16, 2 N].
+        N = B.shape[1] // 2 if B.dtype == torch.int32 else B.shape[0]
     else:
         K = A.shape[-1]
         b_layout = "KN" if B.shape[0] == K else "NK"

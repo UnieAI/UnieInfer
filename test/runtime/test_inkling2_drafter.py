@@ -82,7 +82,12 @@ class _LoadedRunner:
 
 
 def build_native_drafter(
-    path: Path, max_bs: int, device: str, draft_overrides: dict, context_length: int
+    path: Path,
+    max_bs: int,
+    device: str,
+    draft_overrides: dict,
+    context_length: int,
+    verify_width: int | None = None,
 ):
     with torch.device(device):
         target = _model()
@@ -101,12 +106,13 @@ def build_native_drafter(
     target_path, draft_path = path / "target", path / "draft"
     target.config.save_pretrained(target_path)
     model.config.save_pretrained(draft_path)
+    width = model.block_size if verify_width is None else verify_width
     args = ServerArgs(
         model=str(target_path),
         speculative_draft_model_path=str(draft_path),
         speculative_algorithm="DSPARK",
-        speculative_num_steps=model.block_size - 1,
-        speculative_num_draft_tokens=model.block_size,
+        speculative_num_steps=width - 1,
+        speculative_num_draft_tokens=width,
         max_num_seqs=max_bs,
         max_model_len=context_length,
         max_total_tokens=256,
@@ -137,7 +143,7 @@ def build_native_drafter(
         draft_attn_config=attention,
         cache_budget_bytes=32 << 20,
         probe_batch_rows=4,
-        decode_input_tokens=model.block_size,
+        decode_input_tokens=width,
         overlap_schedule_depth=0,
     )
     setup = recipe.setup()
@@ -175,20 +181,18 @@ def build_native_drafter(
     )
     backend.set_cache_pool(pool)
     backend.init_cuda_graph_state(max_bs, max_extend_tokens=32)
-    buffers = InputBuffers(
-        max_bs, max_bs * model.block_size * 2, max_bs + 1, device=device
-    )
+    buffers = InputBuffers(max_bs, max_bs * width * 2, max_bs + 1, device=device)
     states = RuntimeStates(
         req_pool_size=max_bs + 1,
         input_vocab_size=60,
         vocab_size=60,
-        output_length=model.block_size,
+        output_length=width,
         device=device,
     )
     runner = _LoadedRunner(model, draft_config, args, device, True, False)
     drafter = Inkling2DSpark(
-        spec_num_tokens=model.block_size,
-        spec_num_steps=model.block_size - 1,
+        spec_num_tokens=width,
+        spec_num_steps=width - 1,
         draft_model_runner=runner,
         attn_backend=backend,
         token_to_kv_pool=pool,
@@ -250,6 +254,29 @@ def test_native_setup_borrows_normalized_embedding_and_head_before_drafting(tmp_
     assert torch.equal(actual[:, 0], expected)
     assert torch.equal(actual[:, 1:], drafter.model.mask_embed.expand(2, 3, 32))
     assert not drafter._fused_kv_enabled
+
+
+@pytest.mark.parametrize("verify_width", [2, 3])
+def test_a_launch_may_draft_a_shorter_block_than_the_checkpoint(tmp_path, verify_width):
+    drafter, _, _, _, _ = build_native_drafter(
+        tmp_path, 3, "cpu", {}, 40, verify_width=verify_width
+    )
+    assert drafter.model.config.block_size == 4
+    ids = torch.zeros(2, verify_width, dtype=torch.int32)
+    ids[:, 0] = torch.tensor([1, 2])
+    embeds = drafter._first_layer_embeds(ids.view(-1)).view(2, verify_width, 32)
+    masks = drafter.model.mask_embed.expand(2, verify_width - 1, 32)
+    assert torch.equal(embeds[:, 1:], masks)
+    assert not torch.equal(embeds[0, 0], embeds[1, 0])
+    drafter._prepare_proposal_features(
+        _context(2, 0, 2 * verify_width),
+        torch.randn(2 * verify_width, 96).bfloat16(),
+        torch.tensor([1, verify_width]),
+    )
+    hidden = torch.randn(2, verify_width, 32).bfloat16()
+    drafted = drafter._sample_block(hidden, ids, torch.empty_like(ids))
+    assert drafted.shape == (2, verify_width)
+    assert torch.equal(drafted[:, 0], ids[:, 0])
 
 
 # A count of 0 takes the batch's first row, as the packed-row clamp does.

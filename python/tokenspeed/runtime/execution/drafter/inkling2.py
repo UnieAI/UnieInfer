@@ -84,6 +84,9 @@ class Inkling2DSpark(DFlash):
                 f"{padding} exceeds checkpoint limit {limit}. "
                 f"Set --max-model-len <= {limit - padding}."
             )
+        # A launch may draft a shorter block than the checkpoint's: every row
+        # after the anchor starts from the same learned mask embedding.
+        self.model.block_size = self.verify_width
         super()._init_native_buffers()
         self._proposal_features_buf = torch.empty(
             (self.input_buffers.max_bs, self.hidden_size),

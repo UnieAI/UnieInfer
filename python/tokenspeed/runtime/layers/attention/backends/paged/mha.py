@@ -121,6 +121,9 @@ class MHAExtendMetadata:
     is_mixed: bool
     num_extends: int
     max_extend_prefix_len: int = 0
+    # seq_lens on the host, or None in a mixed batch, whose decode lengths live
+    # only on the device.
+    seq_lens_cpu: list[int] | None = None
 
 
 @dataclass(kw_only=True)
@@ -397,15 +400,12 @@ class MHAAttnBackend(PagedAttentionBackend):
         # Mixed batches keep the context limit: their decode lengths live only
         # on the device.
         max_seqlen_k = self.max_context_len
+        seq_lens_cpu = None
         if not is_mixed:
-            max_seqlen_k = int(
-                (
-                    extend_prefix_lens_cpu[:num_extends]
-                    + extend_seq_lens_cpu[:num_extends]
-                )
-                .max()
-                .item()
-            )
+            seq_lens_cpu = (
+                extend_prefix_lens_cpu[:num_extends] + extend_seq_lens_cpu[:num_extends]
+            ).tolist()
+            max_seqlen_k = max(seq_lens_cpu)
         self.forward_extend_metadata = MHAExtendMetadata(
             page_table=page_table[:bs],
             seq_lens=seq_lens,
@@ -424,6 +424,7 @@ class MHAAttnBackend(PagedAttentionBackend):
             max_extend_prefix_len=int(
                 extend_prefix_lens_cpu[:num_extends].max().item()
             ),
+            seq_lens_cpu=seq_lens_cpu,
         )
 
     def _decode_views(self, bs: int) -> MHADecodeMetadata:
@@ -983,6 +984,8 @@ class MHAAttnBackend(PagedAttentionBackend):
             window_left=layer.sliding_window_size,
             logit_cap=layer.logit_cap,
             sinks=sinks,
+            cu_seqlens_q_cpu=metadata.cu_extend_seq_lens_cpu,
+            cache_seqlens_cpu=metadata.seq_lens_cpu,
             solution=self.kernel_solution,
             **scale_kwargs,
         )
